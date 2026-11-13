@@ -35,6 +35,8 @@ const HttpService = game:GetService("HttpService")
 const IsServer = RunService:IsServer()
 Channel.IsServer = IsServer
 
+const Monitor = require(script.Parent.Monitor)
+
 --------------------------------------------------
 -- Types
 --------------------------------------------------
@@ -362,6 +364,96 @@ const function ValidateInbound(
 end
 
 --------------------------------------------------
+-- Traffic monitoring
+--------------------------------------------------
+
+-- Remotes created through the low-level API are grouped under this label.
+const LOW_LEVEL_SERVICE = "(Channel)"
+const OK = "OK"
+
+-- Approximate wire size of a packed argument list (same estimate used for
+-- payload limits, without counting the Lua table that holds the arguments).
+const function MeasureArgs(args: { [any]: any }): number
+	local total = 0
+	for index = 1, args.n or #args do
+		local size = EstimatePayloadBytes(args[index], {}, 0, nil)
+		total += size or 0
+	end
+	return total
+end
+
+const function ResponseStatus(response: any): string
+	if type(response) == "table" and response.ThreadProtocol == RESPONSE_PROTOCOL and response.Ok ~= true then
+		if type(response.Error) == "table" and type(response.Error.Code) == "string" then
+			return response.Error.Code
+		end
+		return "MALFORMED_RESPONSE"
+	end
+	return OK
+end
+
+const function ResponseBytes(response: any): number
+	if type(response) == "table" and response.ThreadProtocol == RESPONSE_PROTOCOL then
+		if response.Ok == true and type(response.Values) == "table" then
+			local total = 0
+			for _, item in ipairs(response.Values) do
+				if type(item) == "table" then
+					total += EstimatePayloadBytes(item.Value, {}, 0, nil) or 0
+				end
+			end
+			return total
+		end
+		return 0
+	end
+	return EstimatePayloadBytes(response, {}, 0, nil) or 0
+end
+
+const function Track(
+	direction: Monitor.Direction,
+	service: string,
+	remote: string,
+	kind: string,
+	status: string,
+	args: { [any]: any }?,
+	player: Player?,
+	extra: { [string]: any }?
+)
+	if not Monitor.Enabled then
+		return
+	end
+	local record: Monitor.TrafficRecord = {
+		Direction = direction,
+		Service = service,
+		Remote = remote,
+		Kind = kind,
+		Status = status,
+		Bytes = if args then MeasureArgs(args) else 0,
+		Player = player,
+	}
+	if extra then
+		for key, value in pairs(extra) do
+			(record :: any)[key] = value
+		end
+	end
+	Monitor.Record(record)
+end
+
+-- Records a handler-side rejection for traffic that was already counted.
+const function TrackRejection(service: string, remote: string, kind: string, status: string, player: Player?)
+	if Monitor.Enabled then
+		Monitor.Record({
+			Direction = "In",
+			Service = service,
+			Remote = remote,
+			Kind = kind,
+			Status = status,
+			Player = player,
+			Annotation = true,
+		})
+	end
+end
+
+--------------------------------------------------
 -- Debug
 --------------------------------------------------
 
@@ -541,6 +633,7 @@ const function GetOrCreateFolder(parent: Instance, name: string): Instance
 end
 
 const Root = GetOrCreateFolder(ReplicatedStorage, "ThreadChannel")
+Channel.Root = Root
 
 const Cache: { [string]: Instance } = {}
 const Containers: { [string]: Instance } = {}
@@ -646,10 +739,24 @@ function Channel.On(name: string, callback: (...any) -> (), rateLimit: number?)
 	if IsServer then
 		return remote.OnServerEvent:Connect(function(player, ...)
 			if not CheckRateLimit(player, "RemoteEvent\1" .. name, rateLimit :: number) then
+				if Monitor.Enabled then
+					Track("In", LOW_LEVEL_SERVICE, name, "Event", "RATE_LIMITED", PackArgs(...), player)
+				end
 				return
 			end
 
 			local success, err = pcall(callback, player, ...)
+			if Monitor.Enabled then
+				Track(
+					"In",
+					LOW_LEVEL_SERVICE,
+					name,
+					"Event",
+					if success then OK else "HANDLER_ERROR",
+					PackArgs(...),
+					player
+				)
+			end
 
 			if not success then
 				WarnRemoteThrottled(
@@ -667,6 +774,9 @@ function Channel.On(name: string, callback: (...any) -> (), rateLimit: number?)
 	else
 		return remote.OnClientEvent:Connect(function(...)
 			local success, err = pcall(callback, ...)
+			if Monitor.Enabled then
+				Track("In", LOW_LEVEL_SERVICE, name, "Event", if success then OK else "HANDLER_ERROR", PackArgs(...))
+			end
 
 			if not success then
 				Warn("Handler error for", name, ":", err)
@@ -686,6 +796,9 @@ function Channel.FireClient(name: string, player: Player, ...: any)
 	local success, err = pcall(function(...)
 		remote:FireClient(player, ...)
 	end, ...)
+	if Monitor.Enabled then
+		Track("Out", LOW_LEVEL_SERVICE, name, "Event", if success then OK else "TRANSPORT_ERROR", PackArgs(...), player)
+	end
 
 	if not success then
 		Warn("FireClient failed:", name, player.Name, err)
@@ -702,6 +815,18 @@ function Channel.FireAll(name: string, ...: any)
 	local success, err = pcall(function(...)
 		remote:FireAllClients(...)
 	end, ...)
+	if Monitor.Enabled then
+		Track(
+			"Out",
+			LOW_LEVEL_SERVICE,
+			name,
+			"Event",
+			if success then OK else "TRANSPORT_ERROR",
+			PackArgs(...),
+			nil,
+			{ Targets = #Players:GetPlayers() }
+		)
+	end
 
 	if not success then
 		Warn("FireAll failed:", name, err)
@@ -718,6 +843,9 @@ function Channel.FireServer(name: string, ...: any)
 	local success, err = pcall(function(...)
 		remote:FireServer(...)
 	end, ...)
+	if Monitor.Enabled then
+		Track("Out", LOW_LEVEL_SERVICE, name, "Event", if success then OK else "TRANSPORT_ERROR", PackArgs(...))
+	end
 
 	if not success then
 		Warn("FireServer failed:", name, err)
@@ -744,10 +872,29 @@ function Channel.SetFunction(name: string, callback: (...any) -> any, rateLimit:
 	if IsServer then
 		remote.OnServerInvoke = function(player, ...)
 			if not CheckRateLimit(player, "RemoteFunction\1" .. name, rateLimit :: number) then
+				if Monitor.Enabled then
+					Track("In", LOW_LEVEL_SERVICE, name, "Function", "RATE_LIMITED", PackArgs(...), player)
+				end
 				return nil
 			end
 
+			local started = os.clock()
 			local results = PackArgs(pcall(callback, player, ...))
+			if Monitor.Enabled then
+				Track(
+					"In",
+					LOW_LEVEL_SERVICE,
+					name,
+					"Function",
+					if results[1] then OK else "HANDLER_ERROR",
+					PackArgs(...),
+					player,
+					{
+						Duration = os.clock() - started,
+						ResponseBytes = if results[1] then MeasureArgs(SliceArgs(results, 2)) else 0,
+					}
+				)
+			end
 
 			if not results[1] then
 				WarnRemoteThrottled(
@@ -767,7 +914,23 @@ function Channel.SetFunction(name: string, callback: (...any) -> any, rateLimit:
 		end
 	else
 		remote.OnClientInvoke = function(...)
+			local started = os.clock()
 			local results = PackArgs(pcall(callback, ...))
+			if Monitor.Enabled then
+				Track(
+					"In",
+					LOW_LEVEL_SERVICE,
+					name,
+					"Function",
+					if results[1] then OK else "HANDLER_ERROR",
+					PackArgs(...),
+					nil,
+					{
+						Duration = os.clock() - started,
+						ResponseBytes = if results[1] then MeasureArgs(SliceArgs(results, 2)) else 0,
+					}
+				)
+			end
 
 			if not results[1] then
 				Warn("Function error for", name, ":", results[2])
@@ -785,7 +948,30 @@ function Channel.InvokeServer(name: string, ...: any): any
 
 	Log("InvokeServer:", name)
 
-	return (Get("RemoteFunction", name) :: RemoteFunction):InvokeServer(...)
+	local remote = Get("RemoteFunction", name) :: RemoteFunction
+	if not Monitor.Enabled then
+		return remote:InvokeServer(...)
+	end
+
+	local started = os.clock()
+	local results = PackArgs(pcall(remote.InvokeServer, remote, ...))
+	Track(
+		"Out",
+		LOW_LEVEL_SERVICE,
+		name,
+		"Function",
+		if results[1] then OK else "TRANSPORT_ERROR",
+		PackArgs(...),
+		nil,
+		{
+			Duration = os.clock() - started,
+			ResponseBytes = if results[1] then MeasureArgs(SliceArgs(results, 2)) else 0,
+		}
+	)
+	if not results[1] then
+		error(results[2], 0)
+	end
+	return UnpackArgs(SliceArgs(results, 2))
 end
 
 function Channel.InvokeClient(name: string, player: Player, ...: any): any
@@ -800,6 +986,8 @@ function Channel.InvokeClient(name: string, player: Player, ...: any): any
 
 	local thread = coroutine.running()
 	local settled = false
+	local started = os.clock()
+	local timedOut = false
 
 	task.spawn(function()
 		local results = PackArgs(pcall(function()
@@ -820,6 +1008,7 @@ function Channel.InvokeClient(name: string, player: Player, ...: any): any
 		end
 
 		settled = true
+		timedOut = true
 		task.spawn(
 			thread,
 			PackArgs(
@@ -830,6 +1019,21 @@ function Channel.InvokeClient(name: string, player: Player, ...: any): any
 	end)
 
 	local results = coroutine.yield()
+	if Monitor.Enabled then
+		Track(
+			"Out",
+			LOW_LEVEL_SERVICE,
+			name,
+			"Function",
+			if results[1] then OK elseif timedOut then "TIMEOUT" else "TRANSPORT_ERROR",
+			args,
+			player,
+			{
+				Duration = os.clock() - started,
+				ResponseBytes = if results[1] then MeasureArgs(SliceArgs(results, 2)) else 0,
+			}
+		)
+	end
 
 	if not results[1] then
 		Warn("InvokeClient failed:", name, player.Name, results[2])
@@ -911,6 +1115,8 @@ function Signal.new(
 )
 	return setmetatable({
 		_remote = remote,
+		_monitorService = serviceName or LOW_LEVEL_SERVICE,
+		_monitorTap = nil :: RBXScriptConnection?,
 		_bucketKey = bucketKey,
 		_rateLimit = if rateLimit ~= nil then rateLimit else Channel.DefaultRateLimit,
 		_inbound = inbound,
@@ -937,12 +1143,22 @@ function Signal:Fire(...: any)
 		local outArgs = SliceArgs(args, 2)
 
 		if self._outbound and not RunMiddleware(self._outbound, player, outArgs) then
+			Track("Out", self._monitorService, self._remote.Name, "Signal", "OUTBOUND_REJECTED", nil, player)
 			return
 		end
 
 		local ok, err = pcall(function()
 			self._remote:FireClient(player, UnpackArgs(outArgs))
 		end)
+		Track(
+			"Out",
+			self._monitorService,
+			self._remote.Name,
+			"Signal",
+			if ok then OK else "TRANSPORT_ERROR",
+			outArgs,
+			player
+		)
 
 		if not ok then
 			Warn("Signal:Fire failed:", err)
@@ -951,6 +1167,16 @@ function Signal:Fire(...: any)
 		local ok, err = pcall(function(...)
 			self._remote:FireServer(...)
 		end, ...)
+		if Monitor.Enabled then
+			Track(
+				"Out",
+				self._monitorService,
+				self._remote.Name,
+				"Signal",
+				if ok then OK else "TRANSPORT_ERROR",
+				PackArgs(...)
+			)
+		end
 
 		if not ok then
 			Warn("Signal:Fire failed:", err)
@@ -963,10 +1189,23 @@ function Signal:FireAll(...: any)
 
 	local outArgs = PackArgs(...)
 	if self._outbound and not RunMiddleware(self._outbound, nil, outArgs) then
+		Track("Out", self._monitorService, self._remote.Name, "Signal", "OUTBOUND_REJECTED")
 		return
 	end
 
 	self._remote:FireAllClients(UnpackArgs(outArgs))
+	if Monitor.Enabled then
+		Track(
+			"Out",
+			self._monitorService,
+			self._remote.Name,
+			"Signal",
+			OK,
+			outArgs,
+			nil,
+			{ Targets = #Players:GetPlayers() }
+		)
+	end
 end
 
 function Signal:FireExcept(exceptPlayer: Player, ...: any)
@@ -974,25 +1213,58 @@ function Signal:FireExcept(exceptPlayer: Player, ...: any)
 
 	local outArgs = PackArgs(...)
 	if self._outbound and not RunMiddleware(self._outbound, nil, outArgs) then
+		Track("Out", self._monitorService, self._remote.Name, "Signal", "OUTBOUND_REJECTED")
 		return
 	end
 
+	local targets = 0
 	for _, player in ipairs(Players:GetPlayers()) do
 		if player ~= exceptPlayer then
 			self._remote:FireClient(player, UnpackArgs(outArgs))
+			targets += 1
 		end
+	end
+	if Monitor.Enabled and targets > 0 then
+		Track("Out", self._monitorService, self._remote.Name, "Signal", OK, outArgs, nil, { Targets = targets })
+	end
+end
+
+-- One listener per Signal that counts arriving traffic exactly once, no matter
+-- how many handlers are connected. Handler-side rejections are recorded
+-- separately as annotations.
+function Signal:_EnsureMonitorTap()
+	if self._monitorTap then
+		return
+	end
+	local serviceName = self._monitorService
+	local remoteName = self._remote.Name
+	if IsServer then
+		self._monitorTap = (self._remote :: RemoteEvent).OnServerEvent:Connect(function(player, ...)
+			if Monitor.Enabled then
+				Track("In", serviceName, remoteName, "Signal", OK, PackArgs(...), player)
+			end
+		end)
+	else
+		self._monitorTap = self._remote.OnClientEvent:Connect(function(...)
+			if Monitor.Enabled then
+				Track("In", serviceName, remoteName, "Signal", OK, PackArgs(...))
+			end
+		end)
 	end
 end
 
 function Signal:Connect(fn: (...any) -> ())
 	assert(type(fn) == "function", "Signal:Connect expects a function")
+	self:_EnsureMonitorTap()
 
 	if IsServer then
 		return (self._remote :: RemoteEvent).OnServerEvent:Connect(function(player, ...)
 			if self._serviceName and not ServiceReady[self._serviceName] then
+				TrackRejection(self._monitorService, self._remote.Name, "Signal", "SERVICE_NOT_READY", player)
 				return
 			end
 			if self._bucketKey and not CheckRateLimit(player, self._bucketKey, self._rateLimit) then
+				TrackRejection(self._monitorService, self._remote.Name, "Signal", "RATE_LIMITED", player)
 				return
 			end
 
@@ -1000,6 +1272,13 @@ function Signal:Connect(fn: (...any) -> ())
 			local valid, validationCode, validationMessage =
 				ValidateInbound(player, inArgs, self._policy, self._maxPayloadBytes)
 			if not valid then
+				TrackRejection(
+					self._monitorService,
+					self._remote.Name,
+					"Signal",
+					validationCode or "INVALID_PAYLOAD",
+					player
+				)
 				WarnRemoteThrottled(
 					player,
 					(self._bucketKey or self._remote.Name) .. "\1" .. (validationCode or "INVALID_PAYLOAD"),
@@ -1012,11 +1291,13 @@ function Signal:Connect(fn: (...any) -> ())
 				return
 			end
 			if self._inbound and not RunMiddleware(self._inbound, player, inArgs) then
+				TrackRejection(self._monitorService, self._remote.Name, "Signal", "MIDDLEWARE_REJECTED", player)
 				return
 			end
 
 			local ok, err = pcall(fn, player, UnpackArgs(inArgs))
 			if not ok then
+				TrackRejection(self._monitorService, self._remote.Name, "Signal", "HANDLER_ERROR", player)
 				WarnRemoteThrottled(
 					player,
 					(self._bucketKey or self._remote.Name) .. "\1HANDLER_ERROR",
@@ -1029,6 +1310,7 @@ function Signal:Connect(fn: (...any) -> ())
 		return self._remote.OnClientEvent:Connect(function(...)
 			local ok, err = pcall(fn, ...)
 			if not ok then
+				TrackRejection(self._monitorService, self._remote.Name, "Signal", "HANDLER_ERROR")
 				Warn("Signal handler error:", err)
 			end
 		end)
@@ -1036,6 +1318,10 @@ function Signal:Connect(fn: (...any) -> ())
 end
 
 function Signal:Destroy()
+	if self._monitorTap then
+		self._monitorTap:Disconnect()
+		self._monitorTap = nil
+	end
 	self._remote:Destroy()
 end
 
@@ -1073,18 +1359,28 @@ function Property.new(
 		_revision = 0,
 		_outbound = outbound,
 		_serviceName = serviceName,
+		_monitorService = serviceName or LOW_LEVEL_SERVICE,
 	}, Property)
 
 	if IsServer then
-		self._remoteFunction.OnServerInvoke = function(player)
+		local function read(player: Player): (string, any)
 			if self._serviceName and not ServiceReady[self._serviceName] then
-				return nil, self._revision
+				return "SERVICE_NOT_READY", nil
 			end
 			local override = self._overrides[player]
 			if override ~= nil then
-				return DecodeOverride(override), self._revision
+				return OK, DecodeOverride(override)
 			end
-			return self._value, self._revision
+			return OK, self._value
+		end
+		self._remoteFunction.OnServerInvoke = function(player)
+			local status, value = read(player)
+			if Monitor.Enabled then
+				Track("In", self._monitorService, remoteFunction.Name, "Property", status, nil, player, {
+					ResponseBytes = EstimatePayloadBytes(value, {}, 0, nil) or 0,
+				})
+			end
+			return value, self._revision
 		end
 
 		self._playerRemovingConnection = Players.PlayerRemoving:Connect(function(player)
@@ -1092,6 +1388,16 @@ function Property.new(
 		end)
 	else
 		self._remoteEventConnection = self._remoteEvent.OnClientEvent:Connect(function(newValue, revision)
+			if Monitor.Enabled then
+				Track(
+					"In",
+					self._monitorService,
+					remoteEvent.Name,
+					"Property",
+					if type(revision) == "number" and revision < self._revision then "STALE" else OK,
+					PackArgs(newValue, revision)
+				)
+			end
 			if type(revision) == "number" and revision < self._revision then
 				return
 			end
@@ -1104,9 +1410,25 @@ function Property.new(
 			end
 		end)
 
+		local started = os.clock()
 		local ok, value, revision = pcall(function()
 			return self._remoteFunction:InvokeServer()
 		end)
+		if Monitor.Enabled then
+			Track(
+				"Out",
+				self._monitorService,
+				remoteFunction.Name,
+				"Property",
+				if ok then OK else "TRANSPORT_ERROR",
+				nil,
+				nil,
+				{
+					Duration = os.clock() - started,
+					ResponseBytes = if ok then EstimatePayloadBytes(value, {}, 0, nil) or 0 else 0,
+				}
+			)
+		end
 
 		if not ok then
 			error(MakeRemoteError("TRANSPORT_ERROR", tostring(value), serviceName or "?", remoteFunction.Name), 0)
@@ -1137,6 +1459,7 @@ function Property:Set(value: any)
 
 	local outArgs = PackArgs(value)
 	if self._outbound and not RunMiddleware(self._outbound, nil, outArgs) then
+		Track("Out", self._monitorService, self._remoteEvent.Name, "Property", "OUTBOUND_REJECTED")
 		return
 	end
 	value = outArgs[1]
@@ -1144,10 +1467,24 @@ function Property:Set(value: any)
 	self._value = value
 	self._revision += 1
 
+	local targets = 0
 	for _, player in ipairs(Players:GetPlayers()) do
 		if self._overrides[player] == nil then
 			self._remoteEvent:FireClient(player, value, self._revision)
+			targets += 1
 		end
+	end
+	if Monitor.Enabled and targets > 0 then
+		Track(
+			"Out",
+			self._monitorService,
+			self._remoteEvent.Name,
+			"Property",
+			OK,
+			PackArgs(value, self._revision),
+			nil,
+			{ Targets = targets }
+		)
 	end
 end
 
@@ -1160,6 +1497,7 @@ function Property:SetFor(player: Player, value: any)
 
 	local outArgs = PackArgs(value)
 	if self._outbound and not RunMiddleware(self._outbound, player, outArgs) then
+		Track("Out", self._monitorService, self._remoteEvent.Name, "Property", "OUTBOUND_REJECTED", nil, player)
 		return
 	end
 	value = outArgs[1]
@@ -1167,6 +1505,17 @@ function Property:SetFor(player: Player, value: any)
 	self._overrides[player] = if value == nil then NIL_OVERRIDE else value
 	self._revision += 1
 	self._remoteEvent:FireClient(player, value, self._revision)
+	if Monitor.Enabled then
+		Track(
+			"Out",
+			self._monitorService,
+			self._remoteEvent.Name,
+			"Property",
+			OK,
+			PackArgs(value, self._revision),
+			player
+		)
+	end
 end
 
 function Property:GetFor(player: Player): any
@@ -1192,6 +1541,17 @@ function Property:ClearFor(player: Player)
 	self._overrides[player] = nil
 	self._revision += 1
 	self._remoteEvent:FireClient(player, self._value, self._revision)
+	if Monitor.Enabled then
+		Track(
+			"Out",
+			self._monitorService,
+			self._remoteEvent.Name,
+			"Property",
+			OK,
+			PackArgs(self._value, self._revision),
+			player
+		)
+	end
 end
 
 -- Client-only: calls `fn` once immediately with the current value, then
@@ -1444,7 +1804,7 @@ function Channel.WrapService(serviceName: string, clientTable: { [any]: any }, o
 			local methodRateLimit = if policy and policy.RateLimit ~= nil then policy.RateLimit else invokeRateLimit
 			table.insert(ServiceManifests[serviceName], { Name = key, Kind = "Method", Class = "RemoteFunction" })
 
-			remote.OnServerInvoke = function(player, ...)
+			local function handleInvoke(player: Player, ...: any): { [string]: any }
 				if not ServiceReady[serviceName] then
 					return ErrorResponse(MakeRemoteError("SERVICE_NOT_READY", "Service is not ready", serviceName, key))
 				end
@@ -1525,6 +1885,18 @@ function Channel.WrapService(serviceName: string, clientTable: { [any]: any }, o
 					)
 				end
 				return SuccessResponse(outArgs)
+			end
+			remote.OnServerInvoke = function(player, ...)
+				if not Monitor.Enabled then
+					return handleInvoke(player, ...)
+				end
+				local started = os.clock()
+				local response = handleInvoke(player, ...)
+				Track("In", serviceName, key, "Method", ResponseStatus(response), PackArgs(...), player, {
+					Duration = os.clock() - started,
+					ResponseBytes = ResponseBytes(response),
+				})
+				return response
 			end
 		elseif value == SIGNAL_MARKER or value == UNRELIABLE_SIGNAL_MARKER then
 			local class = (value == UNRELIABLE_SIGNAL_MARKER) and "UnreliableRemoteEvent" or "RemoteEvent"
@@ -1640,9 +2012,25 @@ function Channel.BuildClient(serviceName: string, timeout: number?): { [string]:
 			if entry.Kind == "Method" and entry.Class == "RemoteFunction" then
 				local remote = waitForRemote("RemoteFunction", key) :: RemoteFunction
 				proxy[key] = function(_self, ...: any): any
+					local started = os.clock()
 					local invocation = PackArgs(pcall(function(...)
 						return remote:InvokeServer(...)
 					end, ...))
+					if Monitor.Enabled then
+						Track(
+							"Out",
+							serviceName,
+							key,
+							"Method",
+							if invocation[1] then ResponseStatus(invocation[2]) else "TRANSPORT_ERROR",
+							PackArgs(...),
+							nil,
+							{
+								Duration = os.clock() - started,
+								ResponseBytes = if invocation[1] then ResponseBytes(invocation[2]) else 0,
+							}
+						)
+					end
 					if not invocation[1] then
 						error(MakeRemoteError("TRANSPORT_ERROR", tostring(invocation[2]), serviceName, key), 0)
 					end
@@ -1651,11 +2039,18 @@ function Channel.BuildClient(serviceName: string, timeout: number?): { [string]:
 			elseif
 				entry.Kind == "Signal" and (entry.Class == "RemoteEvent" or entry.Class == "UnreliableRemoteEvent")
 			then
-				proxy[key] = Signal.new(waitForRemote(entry.Class, key) :: any, serviceName .. "." .. key)
+				proxy[key] = Signal.new(
+					waitForRemote(entry.Class, key) :: any,
+					serviceName .. "." .. key,
+					nil,
+					nil,
+					nil,
+					serviceName
+				)
 			elseif entry.Kind == "Property" then
 				local remoteFunction = waitForRemote("RemoteFunction", key) :: RemoteFunction
 				local remoteEvent = waitForRemote("RemoteEvent", key) :: RemoteEvent
-				proxy[key] = Property.new(remoteEvent, remoteFunction)
+				proxy[key] = Property.new(remoteEvent, remoteFunction, nil, nil, serviceName)
 			else
 				error(("[Channel] Service '%s' manifest has unsupported entry '%s'"):format(serviceName, key), 0)
 			end
@@ -1718,11 +2113,18 @@ function Channel.BuildClient(serviceName: string, timeout: number?): { [string]:
 
 			if kind == "Method" then
 				proxy[key] = function(_self, ...: any): any
+					local started = os.clock()
 					local response = (obj :: RemoteFunction):InvokeServer(...)
+					if Monitor.Enabled then
+						Track("Out", serviceName, key, "Method", ResponseStatus(response), PackArgs(...), nil, {
+							Duration = os.clock() - started,
+							ResponseBytes = ResponseBytes(response),
+						})
+					end
 					return Channel.DecodeResponse(response)
 				end
 			elseif kind == "Signal" then
-				proxy[key] = Signal.new(obj :: any, serviceName .. "." .. key)
+				proxy[key] = Signal.new(obj :: any, serviceName .. "." .. key, nil, nil, nil, serviceName)
 			elseif kind == "Property" then
 				pendingProperties[key] = pendingProperties[key] or {}
 				if obj:IsA("RemoteFunction") then
@@ -1740,7 +2142,7 @@ function Channel.BuildClient(serviceName: string, timeout: number?): { [string]:
 
 	for key, pair in pairs(pendingProperties) do
 		if pair.remoteEvent and pair.remoteFunction then
-			proxy[key] = Property.new(pair.remoteEvent, pair.remoteFunction)
+			proxy[key] = Property.new(pair.remoteEvent, pair.remoteFunction, nil, nil, serviceName)
 		end
 	end
 

@@ -126,6 +126,33 @@ Thread performs startup in this order:
 
 See the [graphical execution model](https://realthonik.github.io/Thread/services.html#the-lifecycle) for the complete flow.
 
+## Debug panel
+
+Thread ships an in-game overlay that shows every service's lifecycle state and the traffic flowing through its remotes.
+
+On the server, optionally expose server-side state to authorized players (Studio-only by default):
+
+```lua
+Thread.DebugPanel.Serve({
+    Authorize = function(player)
+        return game:GetService("RunService"):IsStudio() or player.UserId == game.CreatorId
+    end,
+})
+Thread.Start():catch(warn)
+```
+
+On the client, mount the panel and press `F4` to toggle it:
+
+```lua
+Thread.DebugPanel.Mount({ ToggleKey = Enum.KeyCode.F4 })
+```
+
+- **Services** lists each service in dependency order with its status (`Registered`, `Bound`, `Initializing`, `Initialized`, `Starting`, `Started`, `Failed`, `Stopping`, `Stopped`, `StopFailed`), how long it has been in that state, `ThreadInit`/`ThreadStart` durations, dependencies, and failure messages.
+- **Network** shows inbound/outbound message and byte rates, per-remote counters (calls, approximate bytes, errors, average round-trip, last status), and a log of recent messages with the player, payload size, timing, and status codes such as `RATE_LIMITED`, `VALIDATION_FAILED`, or `HANDLER_ERROR`.
+- The **Client/Server** tabs switch realms; the filter box narrows every view.
+
+Traffic recording is off until `Serve`, `Mount`, or `Thread.Monitor.Enable()` turns it on, so games that never use the panel only pay a boolean check per message. Byte counts are estimates from the same walker that enforces `MaxPayloadBytes`. `Thread.Monitor.GetSnapshot()` returns the raw data if you want to build your own tooling.
+
 ## Project layout
 
 ```text

@@ -3,6 +3,7 @@
 const Thread = {}
 const Channel = require(script.Channel)
 const Promise = require(script.Promise)
+const Monitor = require(script.Monitor)
 const Metadata = require(script.Generated.Metadata)
 const GeneratedServiceManifest = require(script.Generated.ServiceManifest) :: {
 	[string]: { { Name: string, Kind: string, Class: string } },
@@ -63,6 +64,11 @@ const function ObserveLifecycle(promise)
 	end)
 end
 
+const function SetStatus(name: string, status: string, err: any?)
+	Thread._Status[name] = status
+	Monitor.SetServiceStatus(name, status, err)
+end
+
 const function Log(...)
 	if Thread.Debug then
 		print("[Thread]", ...)
@@ -97,6 +103,8 @@ end
 
 Thread.Channel = Channel
 Thread.Promise = Promise
+Thread.Monitor = Monitor
+Thread.DebugPanel = require(script.DebugPanel)
 Thread.CreateSignal = Channel.CreateSignal
 Thread.CreateUnreliableSignal = Channel.CreateUnreliableSignal
 Thread.CreateProperty = Channel.CreateProperty
@@ -159,7 +167,8 @@ function Thread.CreateService(service: ServiceDef): Service
 		error(("[Thread] Duplicate service name: '%s' is already registered"):format(service.Name), 0)
 	end
 	Thread._Register[service.Name] = service
-	Thread._Status[service.Name] = "Registered"
+	Monitor.RegisterService(service.Name, service.Critical, service.Dependencies)
+	SetStatus(service.Name, "Registered")
 	Log("Registered service:", service.Name)
 	return service
 end
@@ -185,6 +194,7 @@ function Thread.Unregister(name: string): boolean
 	if Thread._Register[name] then
 		Thread._Register[name] = nil
 		Thread._Status[name] = nil
+		Monitor.RemoveService(name)
 		Log("Unregistered service:", name)
 		return true
 	end
@@ -267,7 +277,7 @@ const function TopoSort(register: { [string]: Service }): ({ string }?, string?)
 	return order, nil
 end
 
-const function AwaitLifecycle(service: Service, methodName: string): (boolean, any)
+const function AwaitLifecycleUntimed(service: Service, methodName: string): (boolean, any)
 	local method = (service :: any)[methodName]
 	if type(method) ~= "function" then
 		return true, nil
@@ -288,6 +298,29 @@ const function AwaitLifecycle(service: Service, methodName: string): (boolean, a
 		end)
 	end
 	return true, result
+end
+
+-- Monitor-only transitional states. Thread._Status keeps its documented
+-- values; the debug panel additionally shows which phase is still running,
+-- which makes a ThreadInit/ThreadStart that never resolves easy to spot.
+const LifecyclePhaseStatus = table.freeze({
+	ThreadInit = "Initializing",
+	ThreadStart = "Starting",
+	ThreadStop = "Stopping",
+})
+
+const function AwaitLifecycle(service: Service, methodName: string): (boolean, any)
+	if type((service :: any)[methodName]) ~= "function" then
+		return true, nil
+	end
+	local phaseStatus = LifecyclePhaseStatus[methodName]
+	if phaseStatus then
+		Monitor.SetServiceStatus(service.Name, phaseStatus)
+	end
+	local started = os.clock()
+	local ok, result = AwaitLifecycleUntimed(service, methodName)
+	Monitor.SetServiceTiming(service.Name, methodName, os.clock() - started)
+	return ok, result
 end
 
 const function RejectStart(message: string)
@@ -353,6 +386,7 @@ const function RunStartup()
 		return
 	end
 	Thread._Order = order
+	Monitor.SetServiceOrder(order)
 	Log("Starting", amount, "services in dependency order:", table.concat(order, ", "))
 
 	local failed: { [string]: string } = {}
@@ -361,7 +395,7 @@ const function RunStartup()
 	local function recordFailure(name: string, phase: string, err: any)
 		local message = ("Service '%s' failed %s: %s"):format(name, phase, tostring(err))
 		failed[name] = message
-		Thread._Status[name] = "Failed"
+		SetStatus(name, "Failed", message)
 		Warn(message)
 		if Thread._Register[name].Critical and not criticalFailure then
 			criticalFailure = "Critical " .. message:sub(1, 1):lower() .. message:sub(2)
@@ -397,7 +431,7 @@ const function RunStartup()
 			})
 			if ok then
 				wrapped[name] = true
-				Thread._Status[name] = "Bound"
+				SetStatus(name, "Bound")
 			else
 				Channel.Destroy(name)
 				recordFailure(name, "Client remote binding", err)
@@ -428,7 +462,7 @@ const function RunStartup()
 			Thread._NeedsStop[name] = true
 			local ok, err = AwaitLifecycle(Thread._Register[name], "ThreadInit")
 			if ok then
-				Thread._Status[name] = "Initialized"
+				SetStatus(name, "Initialized")
 			else
 				recordFailure(name, "ThreadInit", err)
 			end
@@ -448,7 +482,7 @@ const function RunStartup()
 		if not failed[name] then
 			local ok, err = AwaitLifecycle(Thread._Register[name], "ThreadStart")
 			if ok then
-				Thread._Status[name] = "Started"
+				SetStatus(name, "Started")
 			else
 				recordFailure(name, "ThreadStart", err)
 			end
@@ -514,9 +548,9 @@ function Thread.Stop()
 				local ok, err = AwaitLifecycle(Thread._Register[name], "ThreadStop")
 				if not ok then
 					table.insert(errors, ("Service '%s' failed ThreadStop: %s"):format(name, tostring(err)))
-					Thread._Status[name] = "StopFailed"
+					SetStatus(name, "StopFailed", err)
 				else
-					Thread._Status[name] = "Stopped"
+					SetStatus(name, "Stopped")
 				end
 			end
 			if Channel.IsServer then

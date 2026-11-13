@@ -12,6 +12,8 @@ local function check(condition: any, message: string)
 	end
 end
 
+Thread.Monitor.Enable()
+
 local success, failure = xpcall(function()
 	local service = Channel.BuildClient("IntegrationService", 10)
 
@@ -89,6 +91,38 @@ local success, failure = xpcall(function()
 	end
 	observation:Disconnect()
 	check(service.State:Get() == "updated" and observed == "updated", "property update did not replicate")
+
+	-- Debug panel: client-side traffic was recorded with structured statuses.
+	local clientStats: { [string]: any } = {}
+	for _, stats in ipairs(Thread.Monitor.GetRemoteStats()) do
+		clientStats[stats.Service .. "." .. stats.Remote] = stats
+	end
+	local echoStats = clientStats["IntegrationService.Echo"]
+	check(echoStats and echoStats.OutCount >= 2 and echoStats.Errors >= 1, "client monitor missed Echo traffic")
+	check(clientStats["IntegrationService.Limited"].LastStatus ~= nil, "client monitor missed Limited traffic")
+	check(clientStats["IntegrationService.Ping"].InCount >= 1, "client monitor missed incoming Signal traffic")
+
+	-- Debug panel: the authorized server endpoint returns server-side state.
+	local endpoint = ReplicatedStorage.ThreadChannel:WaitForChild("ThreadDebug", 5) :: RemoteFunction
+	check(endpoint ~= nil, "debug endpoint was not published")
+	local response = endpoint:InvokeServer()
+	check(type(response) == "table" and response.Ok == true, "debug endpoint rejected an authorized request")
+	local serverService = nil
+	for _, state in ipairs(response.Snapshot.Services) do
+		if state.Name == "IntegrationService" then
+			serverService = state
+		end
+	end
+	check(serverService and serverService.Status == "Started", "debug endpoint reported the wrong service state")
+	check(response.Snapshot.Totals.InCount > 0, "server monitor recorded no inbound traffic")
+
+	-- Debug panel: mounting builds the overlay and tears it down cleanly.
+	local panel = Thread.DebugPanel.Mount({ Visible = true })
+	local playerGui = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+	check(playerGui:FindFirstChild("ThreadDebugPanel") ~= nil, "debug panel was not mounted")
+	task.wait(0.6)
+	panel.Destroy()
+	check(playerGui:FindFirstChild("ThreadDebugPanel") == nil, "debug panel was not destroyed")
 end, debug.traceback)
 
 resultRemote:FireServer(success, if success then nil else tostring(failure))

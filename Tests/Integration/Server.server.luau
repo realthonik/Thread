@@ -123,6 +123,12 @@ resultConnection = resultRemote.OnServerEvent:Connect(function(_player: Player, 
 	end)
 end)
 
+Thread.DebugPanel.Serve({
+	Authorize = function(_player: Player)
+		return true
+	end,
+})
+
 Thread.Start():catch(function(err)
 	if not finished then
 		finished = true

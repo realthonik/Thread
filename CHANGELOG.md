@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `Thread.DebugPanel`: an in-game overlay with a Services view (lifecycle status, time in state, init/start durations, dependencies, failure messages) and a Network view (message and byte rates, per-remote counters, recent traffic log with status codes). Toggle with `F4` by default.
+- `Thread.DebugPanel.Serve()`: an opt-in, authorization-gated endpoint that lets the panel show server-side services and traffic. Defaults to Studio-only access.
+- `Thread.Monitor`: the instrumentation behind the panel. Service states are always tracked; traffic recording is opt-in via `Thread.Monitor.Enable()`.
+- Transitional `Initializing`, `Starting`, and `Stopping` states are visible in the Monitor while a lifecycle method is still running. `Thread.GetServiceStatus()` keeps its existing values.
+
 ## v1.2.2
 
 ### Added
