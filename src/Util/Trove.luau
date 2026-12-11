@@ -171,14 +171,27 @@ function Trove:Extend()
 	return subTrove
 end
 
--- Cleans up the trove automatically once `instance` is removed from the
--- game (Parent becomes nil / Destroying fires). Returns the connection.
+-- Cleans up the trove automatically once `instance` is destroyed or leaves
+-- the game. Leaving is checked on the next resumption cycle, so moving an
+-- instance through nil (instance.Parent = nil; instance.Parent = other) in
+-- one step does not destroy the trove. Returns the AncestryChanged connection.
 function Trove:AttachToInstance(instance: Instance): RBXScriptConnection
 	assert(instance:IsDescendantOf(game), "Trove:AttachToInstance expects an instance currently in the DataModel")
+	self:Connect(instance.Destroying, function()
+		self:Destroy()
+	end)
+	local checkScheduled = false
 	return self:Connect(instance.AncestryChanged, function()
-		if not instance:IsDescendantOf(game) then
-			self:Destroy()
+		if checkScheduled then
+			return
 		end
+		checkScheduled = true
+		task.defer(function()
+			checkScheduled = false
+			if not instance:IsDescendantOf(game) then
+				self:Destroy()
+			end
+		end)
 	end)
 end
 

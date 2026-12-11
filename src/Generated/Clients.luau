@@ -9,6 +9,12 @@ export type Property<T> = {
 	Get: (self: Property<T>) -> T,
 	Observe: (self: Property<T>, (T) -> ()) -> { Disconnect: (self: any) -> () },
 }
+export type ThreadPromise<T> = {
+	andThen: (self: ThreadPromise<T>, ((T) -> any)?, ((any) -> any)?) -> ThreadPromise<any>,
+	catch: (self: ThreadPromise<T>, (any) -> any) -> ThreadPromise<any>,
+	await: (self: ThreadPromise<T>) -> T,
+	cancel: (self: ThreadPromise<T>, any?) -> boolean,
+}
 
 export type Clients = {}
 

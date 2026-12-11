@@ -35,6 +35,8 @@ const HttpService = game:GetService("HttpService")
 const IsServer = RunService:IsServer()
 Channel.IsServer = IsServer
 
+const Promise = require(script.Parent.Promise)
+
 --------------------------------------------------
 -- Types
 --------------------------------------------------
@@ -62,6 +64,17 @@ export type WrapOptions = {
 	MaxPayloadBytes: number?,
 	DeferReady: boolean?,
 }
+
+export type MetricsEvent = {
+	Service: string,
+	Remote: string,
+	Kind: "Method" | "Signal",
+	Player: Player?,
+	Outcome: string, -- "Ok" or a RemoteError code such as "RATE_LIMITED"
+	Duration: number, -- seconds spent on the server, including the handler
+	PayloadBytes: number?, -- estimated inbound payload size, when it was measured
+}
+export type MetricsHook = (event: MetricsEvent) -> ()
 
 export type RemoteError = {
 	ThreadRemoteError: true,
@@ -223,12 +236,35 @@ function Channel.IsRemoteError(value: any): boolean
 	return type(value) == "table" and value.ThreadRemoteError == true and type(value.Code) == "string"
 end
 
-const function SuccessResponse(values: { [any]: any }): { [string]: any }
+-- Remotes truncate arrays at the first nil, so every value travels in its
+-- own envelope that records whether it was present.
+const function EncodeValues(values: { [any]: any }): { any }
 	local encoded = table.create(values.n or #values)
 	for index = 1, values.n or #values do
 		encoded[index] = { HasValue = values[index] ~= nil, Value = values[index] }
 	end
-	return { ThreadProtocol = RESPONSE_PROTOCOL, Ok = true, Values = encoded }
+	return encoded
+end
+
+const function DecodeValues(values: any): { [any]: any }?
+	if type(values) ~= "table" then
+		return nil
+	end
+	local decoded: { [any]: any } = table.create(#values)
+	decoded.n = #values
+	for index, item in ipairs(values) do
+		if type(item) ~= "table" or type(item.HasValue) ~= "boolean" then
+			return nil
+		end
+		if item.HasValue then
+			decoded[index] = item.Value
+		end
+	end
+	return decoded
+end
+
+const function SuccessResponse(values: { [any]: any }): { [string]: any }
+	return { ThreadProtocol = RESPONSE_PROTOCOL, Ok = true, Values = EncodeValues(values) }
 end
 
 const function ErrorResponse(remoteError: RemoteError): { [string]: any }
@@ -248,16 +284,9 @@ function Channel.DecodeResponse(response: any): ...any
 	if type(response.Values) ~= "table" then
 		error(MakeRemoteError("MALFORMED_RESPONSE", "Server returned malformed response values", "?", "?"), 0)
 	end
-	local values = response.Values
-	local decoded: { [any]: any } = table.create(#values)
-	decoded.n = #values
-	for index, item in ipairs(values) do
-		if type(item) ~= "table" or type(item.HasValue) ~= "boolean" then
-			error(MakeRemoteError("MALFORMED_RESPONSE", "Server returned a malformed response item", "?", "?"), 0)
-		end
-		if item.HasValue then
-			decoded[index] = item.Value
-		end
+	local decoded = DecodeValues(response.Values)
+	if not decoded then
+		error(MakeRemoteError("MALFORMED_RESPONSE", "Server returned a malformed response item", "?", "?"), 0)
 	end
 	return UnpackArgs(decoded)
 end
@@ -325,7 +354,7 @@ const function ValidateInbound(
 	args: { [any]: any },
 	policy: RemotePolicy?,
 	defaultMaxPayloadBytes: number
-): (boolean, string?, string?)
+): (boolean, string?, string?, number?)
 	local maxPayloadBytes = if policy and policy.MaxPayloadBytes ~= nil
 		then policy.MaxPayloadBytes
 		else defaultMaxPayloadBytes
@@ -336,29 +365,31 @@ const function ValidateInbound(
 	if size > maxPayloadBytes then
 		return false,
 			"PAYLOAD_TOO_LARGE",
-			("payload is approximately %d bytes; limit is %d"):format(size, maxPayloadBytes)
+			("payload is approximately %d bytes; limit is %d"):format(size, maxPayloadBytes),
+			size
 	end
 	if not policy or not policy.Arguments then
-		return true, nil, nil
+		return true, nil, nil, size
 	end
 	if policy.AllowExtraArguments == false and (args.n or #args) > #policy.Arguments then
 		return false,
 			"VALIDATION_FAILED",
-			("expected at most %d arguments, got %d"):format(#policy.Arguments, args.n or #args)
+			("expected at most %d arguments, got %d"):format(#policy.Arguments, args.n or #args),
+			size
 	end
 	for index, validator in ipairs(policy.Arguments) do
 		if type(validator) ~= "function" then
-			return false, "VALIDATION_FAILED", ("validator %d is not a function"):format(index)
+			return false, "VALIDATION_FAILED", ("validator %d is not a function"):format(index), size
 		end
 		local called, valid, reason = pcall(validator, args[index], index, player)
 		if not called then
-			return false, "VALIDATION_FAILED", ("validator %d failed: %s"):format(index, tostring(valid))
+			return false, "VALIDATION_FAILED", ("validator %d failed: %s"):format(index, tostring(valid)), size
 		end
 		if not valid then
-			return false, "VALIDATION_FAILED", ("argument %d: %s"):format(index, reason or "invalid value")
+			return false, "VALIDATION_FAILED", ("argument %d: %s"):format(index, reason or "invalid value"), size
 		end
 	end
-	return true, nil, nil
+	return true, nil, nil, size
 end
 
 --------------------------------------------------
@@ -384,6 +415,7 @@ function Channel.Configure(config: { [string]: any })
 		DefaultMaxPayloadBytes = "number",
 		InvokeClientTimeout = "number",
 		WaitTimeout = "number",
+		MetricsHook = "function",
 	}
 	for key, value in pairs(config) do
 		local expectedType = allowed[key]
@@ -398,6 +430,43 @@ function Channel.Configure(config: { [string]: any })
 	end
 	for key, value in pairs(config) do
 		Channel[key] = value
+	end
+end
+
+-- Optional observer for every server-side service remote call (Methods and
+-- inbound Signals): outcome, timing and estimated payload size. Pass nil to
+-- remove it. The hook runs inline, so keep it cheap.
+Channel.MetricsHook = nil :: MetricsHook?
+
+function Channel.SetMetricsHook(hook: MetricsHook?)
+	assert(hook == nil or type(hook) == "function", "Channel.SetMetricsHook expects a function or nil")
+	Channel.MetricsHook = hook
+end
+
+const function EmitMetrics(
+	serviceName: string,
+	remoteName: string,
+	kind: "Method" | "Signal",
+	player: Player?,
+	outcome: string,
+	startedAt: number,
+	payloadBytes: number?
+)
+	local hook = Channel.MetricsHook
+	if not hook then
+		return
+	end
+	local ok, err = pcall(hook, {
+		Service = serviceName,
+		Remote = remoteName,
+		Kind = kind,
+		Player = player,
+		Outcome = outcome,
+		Duration = os.clock() - startedAt,
+		PayloadBytes = payloadBytes,
+	})
+	if not ok then
+		Warn("Metrics hook error:", err)
 	end
 end
 
@@ -468,18 +537,40 @@ end
 -- Middleware
 --------------------------------------------------
 
+const function HighestIndex(args: { [any]: any }): number
+	local highest = 0
+	for key in pairs(args) do
+		if type(key) == "number" and key % 1 == 0 and key > highest then
+			highest = key
+		end
+	end
+	return highest
+end
+
 -- Runs each middleware fn in order. A fn may mutate `args` in place to
--- transform them, and returns `false` to stop the chain (drop the call).
+-- transform them (including table.insert / table.remove to add or drop
+-- arguments), and returns `false` to stop the chain (drop the call). The
+-- argument count `args.n` follows those changes unless the middleware sets
+-- `args.n` itself.
 const function RunMiddleware(list: MiddlewareList?, player: Player?, args: { any }): boolean
 	if not list then
 		return true
 	end
 
+	local packed = args :: any
 	for _, fn in ipairs(list) do
+		local countBefore = packed.n
+		local highestBefore = HighestIndex(packed)
 		local ok, shouldContinue = pcall(fn, player :: Player, args)
 		if not ok then
 			Warn("Middleware error:", shouldContinue)
 			return false
+		end
+		if countBefore ~= nil and packed.n == countBefore then
+			local highestAfter = HighestIndex(packed)
+			if highestAfter ~= highestBefore then
+				packed.n = math.max(countBefore + highestAfter - highestBefore, highestAfter)
+			end
 		end
 		if shouldContinue == false then
 			return false
@@ -540,7 +631,31 @@ const function GetOrCreateFolder(parent: Instance, name: string): Instance
 	return folder
 end
 
-const Root = GetOrCreateFolder(ReplicatedStorage, "ThreadChannel")
+-- The root folder is resolved lazily: a client that only uses Thread's
+-- utilities (Promise, Signal, ...) must not wait for a server that never
+-- loads Thread. The server still creates it eagerly.
+local RootFolder: Instance? = nil
+
+const function GetRoot(): Instance
+	if RootFolder == nil then
+		RootFolder = GetOrCreateFolder(ReplicatedStorage, "ThreadChannel")
+	end
+	return RootFolder :: Instance
+end
+
+const function FindRoot(): Instance?
+	if RootFolder == nil then
+		local found = ReplicatedStorage:FindFirstChild("ThreadChannel")
+		if found and found:IsA("Folder") then
+			RootFolder = found
+		end
+	end
+	return RootFolder
+end
+
+if IsServer then
+	GetRoot()
+end
 
 const Cache: { [string]: Instance } = {}
 const Containers: { [string]: Instance } = {}
@@ -560,7 +675,7 @@ const function GetContainer(class: string, namespace: string?): Instance
 		return Containers[key]
 	end
 
-	local classFolder = GetOrCreateFolder(Root, class)
+	local classFolder = GetOrCreateFolder(GetRoot(), class)
 	local container = classFolder
 
 	if namespace then
@@ -592,6 +707,15 @@ const function Get(class: string, name: string, namespace: string?): Instance
 
 	local container = GetContainer(class, namespace)
 	local object = container:FindFirstChild(name)
+	if object and namespace == nil and object:IsA("Folder") then
+		error(
+			("[Channel] Low-level %s name '%s' conflicts with the Thread service of the same name; rename one of them"):format(
+				class,
+				name
+			),
+			0
+		)
+	end
 	if object and not object:IsA(class) then
 		error(("[Channel] Expected '%s' to be a %s, got %s"):format(object:GetFullName(), class, object.ClassName), 0)
 	end
@@ -866,6 +990,13 @@ do
 	end
 end
 
+const BATCHED_SIGNAL_MARKER = newproxy(true)
+do
+	(getmetatable(BATCHED_SIGNAL_MARKER) :: any).__tostring = function()
+		return "BATCHED_SIGNAL_MARKER"
+	end
+end
+
 const UNRELIABLE_SIGNAL_MARKER = newproxy(true)
 do
 	(getmetatable(UNRELIABLE_SIGNAL_MARKER) :: any).__tostring = function()
@@ -888,6 +1019,14 @@ function Channel.CreateUnreliableSignal()
 	return UNRELIABLE_SIGNAL_MARKER
 end
 
+-- A server-to-client Signal whose fires are queued and sent once per frame
+-- (Heartbeat) as a single remote call per player. Use it for many small,
+-- frequent updates. Order is preserved per player. Client-to-server fires
+-- are not batched.
+function Channel.CreateBatchedSignal()
+	return BATCHED_SIGNAL_MARKER
+end
+
 function Channel.CreateProperty(initialValue: any)
 	return { PROPERTY_MARKER, initialValue }
 end
@@ -907,9 +1046,12 @@ function Signal.new(
 	outbound: MiddlewareList?,
 	serviceName: string?,
 	policy: RemotePolicy?,
-	maxPayloadBytes: number?
+	maxPayloadBytes: number?,
+	batched: boolean?
 )
 	return setmetatable({
+		_batched = batched == true,
+		_queues = {} :: { [Player]: { any } },
 		_remote = remote,
 		_bucketKey = bucketKey,
 		_rateLimit = if rateLimit ~= nil then rateLimit else Channel.DefaultRateLimit,
@@ -919,6 +1061,59 @@ function Signal.new(
 		_policy = policy,
 		_maxPayloadBytes = if maxPayloadBytes ~= nil then maxPayloadBytes else Channel.DefaultMaxPayloadBytes,
 	}, Signal)
+end
+
+--------------------------------------------------
+-- Batched signal flushing (server)
+--------------------------------------------------
+
+const PendingBatches: { [any]: boolean } = {}
+local BatchConnection: RBXScriptConnection? = nil
+
+const function FlushSignal(signal: any)
+	local queues = signal._queues
+	signal._queues = {}
+	for player, batch in pairs(queues) do
+		if player.Parent then
+			local ok, err = pcall(function()
+				signal._remote:FireClient(player, batch)
+			end)
+			if not ok then
+				Warn("Batched Signal flush failed:", err)
+			end
+		end
+	end
+end
+
+const function EnqueueBatch(signal: any, player: Player, args: { [any]: any })
+	local queue = signal._queues[player]
+	if not queue then
+		queue = {}
+		signal._queues[player] = queue
+	end
+	table.insert(queue, EncodeValues(args))
+	PendingBatches[signal] = true
+	if not BatchConnection then
+		BatchConnection = RunService.Heartbeat:Connect(function()
+			for pending in pairs(PendingBatches) do
+				PendingBatches[pending] = nil
+				FlushSignal(pending)
+			end
+		end)
+	end
+end
+
+const function SendToPlayer(signal: any, player: Player, args: { [any]: any })
+	if signal._batched then
+		EnqueueBatch(signal, player, args)
+		return
+	end
+	local ok, err = pcall(function()
+		signal._remote:FireClient(player, UnpackArgs(args))
+	end)
+	if not ok then
+		Warn("Signal:Fire failed:", err)
+	end
 end
 
 -- Server: Signal:Fire(player, ...) fires to exactly one client. Runs Outbound
@@ -940,13 +1135,7 @@ function Signal:Fire(...: any)
 			return
 		end
 
-		local ok, err = pcall(function()
-			self._remote:FireClient(player, UnpackArgs(outArgs))
-		end)
-
-		if not ok then
-			Warn("Signal:Fire failed:", err)
-		end
+		SendToPlayer(self, player, outArgs)
 	else
 		local ok, err = pcall(function(...)
 			self._remote:FireServer(...)
@@ -966,20 +1155,33 @@ function Signal:FireAll(...: any)
 		return
 	end
 
-	self._remote:FireAllClients(UnpackArgs(outArgs))
-end
-
-function Signal:FireExcept(exceptPlayer: Player, ...: any)
-	assert(IsServer, "Signal:FireExcept is server-only")
-
-	local outArgs = PackArgs(...)
-	if self._outbound and not RunMiddleware(self._outbound, nil, outArgs) then
+	if self._batched then
+		for _, player in ipairs(Players:GetPlayers()) do
+			EnqueueBatch(self, player, outArgs)
+		end
 		return
 	end
 
+	local ok, err = pcall(function()
+		self._remote:FireAllClients(UnpackArgs(outArgs))
+	end)
+	if not ok then
+		Warn("Signal:FireAll failed:", err)
+	end
+end
+
+-- Fires to every player except `exceptPlayer`. Outbound middleware runs once
+-- per recipient with that recipient as `player` and its own copy of the
+-- arguments, so per-player transforms and filters work as they do for :Fire.
+function Signal:FireExcept(exceptPlayer: Player, ...: any)
+	assert(IsServer, "Signal:FireExcept is server-only")
+
 	for _, player in ipairs(Players:GetPlayers()) do
 		if player ~= exceptPlayer then
-			self._remote:FireClient(player, UnpackArgs(outArgs))
+			local outArgs = PackArgs(...)
+			if not self._outbound or RunMiddleware(self._outbound, player, outArgs) then
+				SendToPlayer(self, player, outArgs)
+			end
 		end
 	end
 end
@@ -988,18 +1190,29 @@ function Signal:Connect(fn: (...any) -> ())
 	assert(type(fn) == "function", "Signal:Connect expects a function")
 
 	if IsServer then
+		local serviceName = self._serviceName
+		local remoteName = self._remote.Name
+		local function report(player: Player, outcome: string, startedAt: number, payloadBytes: number?)
+			if serviceName then
+				EmitMetrics(serviceName, remoteName, "Signal", player, outcome, startedAt, payloadBytes)
+			end
+		end
 		return (self._remote :: RemoteEvent).OnServerEvent:Connect(function(player, ...)
-			if self._serviceName and not ServiceReady[self._serviceName] then
+			local startedAt = os.clock()
+			if serviceName and not ServiceReady[serviceName] then
+				report(player, "SERVICE_NOT_READY", startedAt, nil)
 				return
 			end
 			if self._bucketKey and not CheckRateLimit(player, self._bucketKey, self._rateLimit) then
+				report(player, "RATE_LIMITED", startedAt, nil)
 				return
 			end
 
 			local inArgs = PackArgs(...)
-			local valid, validationCode, validationMessage =
+			local valid, validationCode, validationMessage, payloadBytes =
 				ValidateInbound(player, inArgs, self._policy, self._maxPayloadBytes)
 			if not valid then
+				report(player, validationCode or "INVALID_PAYLOAD", startedAt, payloadBytes)
 				WarnRemoteThrottled(
 					player,
 					(self._bucketKey or self._remote.Name) .. "\1" .. (validationCode or "INVALID_PAYLOAD"),
@@ -1012,6 +1225,7 @@ function Signal:Connect(fn: (...any) -> ())
 				return
 			end
 			if self._inbound and not RunMiddleware(self._inbound, player, inArgs) then
+				report(player, "MIDDLEWARE_REJECTED", startedAt, payloadBytes)
 				return
 			end
 
@@ -1023,6 +1237,22 @@ function Signal:Connect(fn: (...any) -> ())
 					"Signal handler error:",
 					err
 				)
+			end
+			report(player, if ok then "Ok" else "HANDLER_ERROR", startedAt, payloadBytes)
+		end)
+	elseif self._batched then
+		return self._remote.OnClientEvent:Connect(function(batch)
+			if type(batch) ~= "table" then
+				return
+			end
+			for _, encoded in ipairs(batch) do
+				local args = DecodeValues(encoded)
+				if args then
+					local ok, err = pcall(fn, UnpackArgs(args))
+					if not ok then
+						Warn("Signal handler error:", err)
+					end
+				end
 			end
 		end)
 	else
@@ -1036,6 +1266,8 @@ function Signal:Connect(fn: (...any) -> ())
 end
 
 function Signal:Destroy()
+	PendingBatches[self] = nil
+	table.clear(self._queues)
 	self._remote:Destroy()
 end
 
@@ -1060,9 +1292,13 @@ function Property.new(
 	remoteFunction: RemoteFunction,
 	initialValue: any?,
 	outbound: MiddlewareList?,
-	serviceName: string?
+	serviceName: string?,
+	bucketKey: string?,
+	rateLimit: number?
 )
 	local self = setmetatable({
+		_bucketKey = bucketKey,
+		_rateLimit = if rateLimit ~= nil then rateLimit else Channel.DefaultInvokeRateLimit,
 		_remoteEvent = remoteEvent,
 		_remoteFunction = remoteFunction,
 		_value = initialValue,
@@ -1079,6 +1315,10 @@ function Property.new(
 		self._remoteFunction.OnServerInvoke = function(player)
 			if self._serviceName and not ServiceReady[self._serviceName] then
 				return nil, self._revision
+			end
+			-- A negative revision tells the client to keep what it has.
+			if self._bucketKey and not CheckRateLimit(player, self._bucketKey, self._rateLimit) then
+				return nil, -1
 			end
 			local override = self._overrides[player]
 			if override ~= nil then
@@ -1099,9 +1339,7 @@ function Property.new(
 				self._revision = revision
 			end
 			self._value = newValue
-			for _, fn in ipairs(self._observers) do
-				task.spawn(fn, newValue)
-			end
+			self:_notify(newValue, nil)
 		end)
 
 		local ok, value, revision = pcall(function()
@@ -1111,7 +1349,7 @@ function Property.new(
 		if not ok then
 			error(MakeRemoteError("TRANSPORT_ERROR", tostring(value), serviceName or "?", remoteFunction.Name), 0)
 		end
-		if type(revision) ~= "number" or revision >= self._revision then
+		if type(revision) ~= "number" or (revision >= 0 and revision >= self._revision) then
 			self._value = value
 			if type(revision) == "number" then
 				self._revision = revision
@@ -1120,6 +1358,21 @@ function Property.new(
 	end
 
 	return self
+end
+
+function Property:_notify(value: any, player: Player?)
+	for _, fn in ipairs(table.clone(self._observers)) do
+		task.spawn(fn, value, player)
+	end
+end
+
+const function FireProperty(self: any, player: Player, value: any)
+	local ok, err = pcall(function()
+		self._remoteEvent:FireClient(player, value, self._revision)
+	end)
+	if not ok then
+		Warn("Property update failed:", self._remoteEvent.Name, player.Name, err)
+	end
 end
 
 -- Client: the last value received. Server: the default value (per-player
@@ -1146,9 +1399,10 @@ function Property:Set(value: any)
 
 	for _, player in ipairs(Players:GetPlayers()) do
 		if self._overrides[player] == nil then
-			self._remoteEvent:FireClient(player, value, self._revision)
+			FireProperty(self, player, value)
 		end
 	end
+	self:_notify(value, nil)
 end
 
 -- Sets a value visible only to `player`, overriding the shared default
@@ -1166,7 +1420,25 @@ function Property:SetFor(player: Player, value: any)
 
 	self._overrides[player] = if value == nil then NIL_OVERRIDE else value
 	self._revision += 1
-	self._remoteEvent:FireClient(player, value, self._revision)
+	FireProperty(self, player, value)
+	self:_notify(value, player)
+end
+
+-- Sets `value` as a per-player override for every current player for whom
+-- `predicate(player)` returns true (for example everyone on one team).
+-- Players who join later are not affected; call it again or use :SetFor.
+function Property:SetFilter(predicate: (player: Player) -> boolean, value: any)
+	assert(IsServer, "Property:SetFilter is server-only")
+	assert(type(predicate) == "function", "Property:SetFilter expects a predicate function")
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		local ok, matches = pcall(predicate, player)
+		if not ok then
+			Warn("Property:SetFilter predicate error:", matches)
+		elseif matches then
+			self:SetFor(player, value)
+		end
+	end
 end
 
 function Property:GetFor(player: Player): any
@@ -1191,13 +1463,16 @@ function Property:ClearFor(player: Player)
 
 	self._overrides[player] = nil
 	self._revision += 1
-	self._remoteEvent:FireClient(player, self._value, self._revision)
+	FireProperty(self, player, self._value)
+	self:_notify(self._value, player)
 end
 
--- Client-only: calls `fn` once immediately with the current value, then
--- again on every subsequent change. Returns a connection with :Disconnect().
-function Property:Observe(fn: (any) -> ())
-	assert(not IsServer, "Property:Observe is client-only")
+-- Calls `fn` once immediately with the current value, then again on every
+-- change. On the client that is the value this client sees. On the server
+-- `fn(value, player)` receives `player == nil` for :Set and the affected
+-- player for :SetFor / :ClearFor / :SetFilter. Returns a connection with
+-- :Disconnect().
+function Property:Observe(fn: (any, Player?) -> ())
 	assert(type(fn) == "function", "Property:Observe expects a function")
 
 	table.insert(self._observers, fn)
@@ -1237,7 +1512,8 @@ function Channel.MarkServiceReady(serviceName: string)
 	assert(IsServer, "Channel.MarkServiceReady is server-only")
 	assert(type(serviceName) == "string", "Channel.MarkServiceReady: serviceName must be a string")
 
-	local servicesFolder = GetOrCreateFolder(Root, "Services")
+	local root = GetRoot()
+	local servicesFolder = GetOrCreateFolder(root, "Services")
 	local existing = servicesFolder:FindFirstChild(serviceName)
 	if existing then
 		existing:Destroy()
@@ -1248,7 +1524,7 @@ function Channel.MarkServiceReady(serviceName: string)
 	local manifest = ServiceManifests[serviceName] or {}
 	marker:SetAttribute("Manifest", HttpService:JSONEncode({ Protocol = RESPONSE_PROTOCOL, Remotes = manifest }))
 	for _, class in ipairs(RemoteClasses) do
-		local classFolder = Root:FindFirstChild(class)
+		local classFolder = root:FindFirstChild(class)
 		local namespace = classFolder and classFolder:FindFirstChild(serviceName)
 		marker:SetAttribute(class .. "Count", if namespace then #namespace:GetChildren() else 0)
 	end
@@ -1263,6 +1539,24 @@ function Channel.GetServiceManifest(serviceName: string): { { Name: string, Kind
 		copy[index] = table.clone(entry)
 	end
 	return copy
+end
+
+-- Builds argument validators from the plain descriptors in
+-- Generated/Policies.luau: "Number", "String", ... or { "Optional", inner }.
+function Channel.ValidatorFromDescriptor(descriptor: any): ValidatorFn
+	if type(descriptor) == "string" then
+		local validator = (Validators :: any)[descriptor]
+		assert(
+			type(validator) == "function" and descriptor ~= "Optional" and descriptor ~= "Array",
+			("Channel: unknown validator descriptor '%s'"):format(descriptor)
+		)
+		return validator
+	end
+	assert(
+		type(descriptor) == "table" and descriptor[1] == "Optional",
+		'Channel: validator descriptors must be a name or { "Optional", inner }'
+	)
+	return Validators.Optional(Channel.ValidatorFromDescriptor(descriptor[2]))
 end
 
 -- Binds a service's `Client` table to real Remote instances. Functions
@@ -1359,7 +1653,11 @@ function Channel.WrapService(serviceName: string, clientTable: { [any]: any }, o
 		local value = clientTable[key]
 		local isProperty = type(value) == "table" and value[1] == PROPERTY_MARKER
 		assert(
-			type(value) == "function" or value == SIGNAL_MARKER or value == UNRELIABLE_SIGNAL_MARKER or isProperty,
+			type(value) == "function"
+				or value == SIGNAL_MARKER
+				or value == UNRELIABLE_SIGNAL_MARKER
+				or value == BATCHED_SIGNAL_MARKER
+				or isProperty,
 			("Channel.WrapService: Client member '%s' must be a function, Signal, or Property"):format(key)
 		)
 		local policy = policies[key]
@@ -1419,10 +1717,25 @@ function Channel.WrapService(serviceName: string, clientTable: { [any]: any }, o
 		end
 	end
 
+	local root = GetRoot()
+	for _, class in ipairs(RemoteClasses) do
+		local classFolder = root:FindFirstChild(class)
+		local existing = classFolder and classFolder:FindFirstChild(serviceName)
+		if existing and not existing:IsA("Folder") then
+			error(
+				("Channel.WrapService: service name '%s' conflicts with a low-level %s of the same name; rename one of them"):format(
+					serviceName,
+					class
+				),
+				0
+			)
+		end
+	end
+
 	if ServiceObjects[serviceName] ~= nil then
 		Channel.Destroy(serviceName)
 	end
-	local servicesFolder = GetOrCreateFolder(Root, "Services")
+	local servicesFolder = GetOrCreateFolder(root, "Services")
 	local staleMarker = servicesFolder:FindFirstChild(serviceName)
 	if staleMarker then
 		staleMarker:Destroy()
@@ -1444,7 +1757,7 @@ function Channel.WrapService(serviceName: string, clientTable: { [any]: any }, o
 			local methodRateLimit = if policy and policy.RateLimit ~= nil then policy.RateLimit else invokeRateLimit
 			table.insert(ServiceManifests[serviceName], { Name = key, Kind = "Method", Class = "RemoteFunction" })
 
-			remote.OnServerInvoke = function(player, ...)
+			local function handleInvoke(player: Player, meta: { PayloadBytes: number? }, ...: any): any
 				if not ServiceReady[serviceName] then
 					return ErrorResponse(MakeRemoteError("SERVICE_NOT_READY", "Service is not ready", serviceName, key))
 				end
@@ -1453,8 +1766,9 @@ function Channel.WrapService(serviceName: string, clientTable: { [any]: any }, o
 				end
 
 				local inArgs = PackArgs(...)
-				local valid, validationCode, validationMessage =
+				local valid, validationCode, validationMessage, payloadBytes =
 					ValidateInbound(player, inArgs, policy, maxPayloadBytes)
+				meta.PayloadBytes = payloadBytes
 				if not valid then
 					return ErrorResponse(
 						MakeRemoteError(validationCode :: string, validationMessage :: string, serviceName, key)
@@ -1526,24 +1840,61 @@ function Channel.WrapService(serviceName: string, clientTable: { [any]: any }, o
 				end
 				return SuccessResponse(outArgs)
 			end
-		elseif value == SIGNAL_MARKER or value == UNRELIABLE_SIGNAL_MARKER then
+
+			remote.OnServerInvoke = function(player, ...)
+				local startedAt = os.clock()
+				local meta = { PayloadBytes = nil :: number? }
+				local response = handleInvoke(player, meta, ...)
+				if Channel.MetricsHook then
+					local outcome = if response.Ok then "Ok" else response.Error.Code
+					EmitMetrics(serviceName, key, "Method", player, outcome, startedAt, meta.PayloadBytes)
+				end
+				return response
+			end
+		elseif value == SIGNAL_MARKER or value == UNRELIABLE_SIGNAL_MARKER or value == BATCHED_SIGNAL_MARKER then
 			local class = (value == UNRELIABLE_SIGNAL_MARKER) and "UnreliableRemoteEvent" or "RemoteEvent"
+			local batched = value == BATCHED_SIGNAL_MARKER
 			local remote = Get(class, key, serviceName) :: RemoteEvent
 			remote:SetAttribute("ThreadKind", "Signal")
+			if batched then
+				remote:SetAttribute("ThreadBatched", true)
+			end
 
 			local bucketKey = serviceName .. "." .. key
 			local signalRateLimit = if policy and policy.RateLimit ~= nil then policy.RateLimit else rateLimit
-			clientTable[key] =
-				Signal.new(remote, bucketKey, signalRateLimit, inbound, outbound, serviceName, policy, maxPayloadBytes)
+			clientTable[key] = Signal.new(
+				remote,
+				bucketKey,
+				signalRateLimit,
+				inbound,
+				outbound,
+				serviceName,
+				policy,
+				maxPayloadBytes,
+				batched
+			)
 			table.insert(ServiceObjects[serviceName], clientTable[key])
-			table.insert(ServiceManifests[serviceName], { Name = key, Kind = "Signal", Class = class })
+			table.insert(
+				ServiceManifests[serviceName],
+				if batched
+					then { Name = key, Kind = "Signal", Class = class, Batched = true }
+					else { Name = key, Kind = "Signal", Class = class }
+			)
 		elseif type(value) == "table" and value[1] == PROPERTY_MARKER then
 			local remoteEvent = Get("RemoteEvent", key, serviceName) :: RemoteEvent
 			local remoteFunction = Get("RemoteFunction", key, serviceName) :: RemoteFunction
 			remoteEvent:SetAttribute("ThreadKind", "Property")
 			remoteFunction:SetAttribute("ThreadKind", "Property")
 
-			clientTable[key] = Property.new(remoteEvent, remoteFunction, value[2], outbound, serviceName)
+			clientTable[key] = Property.new(
+				remoteEvent,
+				remoteFunction,
+				value[2],
+				outbound,
+				serviceName,
+				serviceName .. "." .. key,
+				invokeRateLimit
+			)
 			table.insert(ServiceObjects[serviceName], clientTable[key])
 			table.insert(ServiceManifests[serviceName], { Name = key, Kind = "Property", Class = "Property" })
 		else
@@ -1553,6 +1904,47 @@ function Channel.WrapService(serviceName: string, clientTable: { [any]: any }, o
 
 	if not opts.DeferReady then
 		Channel.MarkServiceReady(serviceName)
+	end
+end
+
+-- Client-side method call: transport failures and server errors both raise
+-- a structured RemoteError.
+const function MakeMethodProxy(remote: RemoteFunction, serviceName: string, key: string): (any, ...any) -> ...any
+	return function(_self, ...: any): ...any
+		local invocation = PackArgs(pcall(function(...)
+			return remote:InvokeServer(...)
+		end, ...))
+		if not invocation[1] then
+			error(MakeRemoteError("TRANSPORT_ERROR", tostring(invocation[2]), serviceName, key), 0)
+		end
+		return Channel.DecodeResponse(invocation[2])
+	end
+end
+
+-- For every method `Foo`, adds `FooAsync(...)`, which returns a Promise
+-- instead of yielding (unless the service already exposes a `FooAsync`
+-- member). It resolves with the first return value, or with a table.pack of
+-- all of them when the method returns more than one, and rejects with the
+-- RemoteError.
+const function AddAsyncMethods(proxy: { [string]: any }, methodNames: { string })
+	for _, key in ipairs(methodNames) do
+		local asyncName = key .. "Async"
+		if proxy[asyncName] == nil then
+			local method = proxy[key]
+			proxy[asyncName] = function(self, ...: any)
+				local args = PackArgs(...)
+				return Promise.new(function(resolve, reject)
+					local results = PackArgs(pcall(method, self, UnpackArgs(args)))
+					if not results[1] then
+						reject(results[2])
+					elseif results.n <= 2 then
+						resolve(results[2])
+					else
+						resolve(SliceArgs(results, 2))
+					end
+				end)
+			end
+		end
 	end
 end
 
@@ -1575,7 +1967,8 @@ function Channel.BuildClient(serviceName: string, timeout: number?): { [string]:
 	-- WaitForChild-ing every Remote class folder - a service that only
 	-- exposes Methods, for example, never creates a RemoteEvent folder at
 	-- all, and waiting on it would stall for no reason.
-	local servicesFolder = Root:FindFirstChild("Services") or Root:WaitForChild("Services", remainingTime())
+	local root = GetRoot()
+	local servicesFolder = root:FindFirstChild("Services") or root:WaitForChild("Services", remainingTime())
 	if not servicesFolder then
 		error(
 			("[Channel] No services became ready (waited %.3gs). Make sure the server completed Thread.Start() successfully."):format(
@@ -1598,6 +1991,7 @@ function Channel.BuildClient(serviceName: string, timeout: number?): { [string]:
 	end
 
 	local proxy: { [string]: any } = {}
+	local methodNames: { string } = {}
 	local pendingProperties: { [string]: { remoteEvent: RemoteEvent?, remoteFunction: RemoteFunction? } } = {}
 	local manifestJson = serviceFolder:GetAttribute("Manifest")
 
@@ -1608,7 +2002,7 @@ function Channel.BuildClient(serviceName: string, timeout: number?): { [string]:
 		end
 
 		local function waitForRemote(class: string, remoteName: string): Instance
-			local classFolder = Root:FindFirstChild(class) or Root:WaitForChild(class, remainingTime())
+			local classFolder = root:FindFirstChild(class) or root:WaitForChild(class, remainingTime())
 			if not classFolder then
 				error(("[Channel] Service '%s' manifest references missing %s folder"):format(serviceName, class), 0)
 			end
@@ -1639,19 +2033,14 @@ function Channel.BuildClient(serviceName: string, timeout: number?): { [string]:
 			local key = entry.Name
 			if entry.Kind == "Method" and entry.Class == "RemoteFunction" then
 				local remote = waitForRemote("RemoteFunction", key) :: RemoteFunction
-				proxy[key] = function(_self, ...: any): any
-					local invocation = PackArgs(pcall(function(...)
-						return remote:InvokeServer(...)
-					end, ...))
-					if not invocation[1] then
-						error(MakeRemoteError("TRANSPORT_ERROR", tostring(invocation[2]), serviceName, key), 0)
-					end
-					return Channel.DecodeResponse(invocation[2])
-				end
+				proxy[key] = MakeMethodProxy(remote, serviceName, key)
+				table.insert(methodNames, key)
 			elseif
 				entry.Kind == "Signal" and (entry.Class == "RemoteEvent" or entry.Class == "UnreliableRemoteEvent")
 			then
-				proxy[key] = Signal.new(waitForRemote(entry.Class, key) :: any, serviceName .. "." .. key)
+				local remote = waitForRemote(entry.Class, key)
+				local batched = entry.Batched == true or remote:GetAttribute("ThreadBatched") == true
+				proxy[key] = Signal.new(remote :: any, serviceName .. "." .. key, nil, nil, nil, nil, nil, nil, batched)
 			elseif entry.Kind == "Property" then
 				local remoteFunction = waitForRemote("RemoteFunction", key) :: RemoteFunction
 				local remoteEvent = waitForRemote("RemoteEvent", key) :: RemoteEvent
@@ -1661,6 +2050,7 @@ function Channel.BuildClient(serviceName: string, timeout: number?): { [string]:
 			end
 		end
 
+		AddAsyncMethods(proxy, methodNames)
 		return proxy
 	end
 
@@ -1673,9 +2063,9 @@ function Channel.BuildClient(serviceName: string, timeout: number?): { [string]:
 			return
 		end
 
-		local classFolder = Root:FindFirstChild(class)
+		local classFolder = root:FindFirstChild(class)
 		if not classFolder and type(expectedCount) == "number" then
-			classFolder = Root:WaitForChild(class, remainingTime())
+			classFolder = root:WaitForChild(class, remainingTime())
 		end
 		if not classFolder then
 			if type(expectedCount) == "number" then
@@ -1717,12 +2107,20 @@ function Channel.BuildClient(serviceName: string, timeout: number?): { [string]:
 			Cache[cacheKey] = obj
 
 			if kind == "Method" then
-				proxy[key] = function(_self, ...: any): any
-					local response = (obj :: RemoteFunction):InvokeServer(...)
-					return Channel.DecodeResponse(response)
-				end
+				proxy[key] = MakeMethodProxy(obj :: RemoteFunction, serviceName, key)
+				table.insert(methodNames, key)
 			elseif kind == "Signal" then
-				proxy[key] = Signal.new(obj :: any, serviceName .. "." .. key)
+				proxy[key] = Signal.new(
+					obj :: any,
+					serviceName .. "." .. key,
+					nil,
+					nil,
+					nil,
+					nil,
+					nil,
+					nil,
+					obj:GetAttribute("ThreadBatched") == true
+				)
 			elseif kind == "Property" then
 				pendingProperties[key] = pendingProperties[key] or {}
 				if obj:IsA("RemoteFunction") then
@@ -1744,6 +2142,7 @@ function Channel.BuildClient(serviceName: string, timeout: number?): { [string]:
 		end
 	end
 
+	AddAsyncMethods(proxy, methodNames)
 	return proxy
 end
 
@@ -1768,8 +2167,9 @@ function Channel.Destroy(serviceName: string)
 	ServiceReady[serviceName] = nil
 	ServiceManifests[serviceName] = nil
 
+	local root = FindRoot()
 	for _, class in ipairs(RemoteClasses) do
-		local classFolder = Root:FindFirstChild(class)
+		local classFolder = root and root:FindFirstChild(class)
 		if classFolder then
 			local nsFolder = classFolder:FindFirstChild(serviceName)
 			if nsFolder then
@@ -1779,7 +2179,7 @@ function Channel.Destroy(serviceName: string)
 		Containers[class .. "\1" .. serviceName] = nil
 	end
 
-	local servicesFolder = Root:FindFirstChild("Services")
+	local servicesFolder = root and root:FindFirstChild("Services")
 	if servicesFolder then
 		local marker = servicesFolder:FindFirstChild(serviceName)
 		if marker then

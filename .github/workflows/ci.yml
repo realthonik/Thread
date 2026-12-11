@@ -28,6 +28,8 @@ jobs:
         run: stylua --check src Tests generated
       - name: Lint
         run: selene src Tests generated
+      - name: Test pure-Luau modules (Lune)
+        run: lune run Tests/Lune/run
       - name: Validate package manifest
         run: wally manifest-to-json
       - name: Create build directory

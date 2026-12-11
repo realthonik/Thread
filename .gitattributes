@@ -1,0 +1,6 @@
+# Keep LF everywhere so stylua (line_endings = "Unix") passes on every OS,
+# including Windows checkouts with core.autocrlf=true.
+* text=auto eol=lf
+*.rbxm binary
+*.rbxl binary
+*.png binary

@@ -19,6 +19,17 @@ local success, failure = xpcall(function()
 	check(first == "value" and second == nil and third == 42, "BuildClient method lost tuple values")
 	check(service:Validated(4) == 8, "validated method returned the wrong value")
 
+	local appended, added = service:Echo("append")
+	check(appended == "append" and added == "added", "an argument appended by middleware was dropped")
+
+	check(service:ValidatedAsync(5):await() == 10, "async method variant returned the wrong value")
+	local asyncOk, asyncError = pcall(function()
+		service:FailAsync():await()
+	end)
+	check(not asyncOk and Channel.IsRemoteError(asyncError), "async method did not reject with a RemoteError")
+	local asyncTuple = service:EchoAsync("a", nil, "c"):await()
+	check(asyncTuple.n == 3 and asyncTuple[3] == "c", "async method lost its tuple results")
+
 	local validationOk, validationError = pcall(function()
 		service:Validated("wrong")
 	end)
@@ -89,6 +100,28 @@ local success, failure = xpcall(function()
 	end
 	observation:Disconnect()
 	check(service.State:Get() == "updated" and observed == "updated", "property update did not replicate")
+	check(service:GetObservedState() == "updated", "server-side Property:Observe did not fire")
+
+	local burst = {}
+	local burstConnection = service.Burst:Connect(function(...)
+		table.insert(burst, table.pack(...))
+	end)
+	check(service:RequestBurst() == true, "batched signal request failed")
+	local burstDeadline = os.clock() + 3
+	while #burst < 3 and os.clock() < burstDeadline do
+		task.wait()
+	end
+	burstConnection:Disconnect()
+	check(#burst == 3, "batched signal delivered " .. #burst .. " of 3 fires")
+	check(burst[1][1] == 1 and burst[2].n == 2 and burst[2][1] == nil, "batched signal lost order or nil values")
+	check(burst[2][2] == "second" and burst[3][1] == 3, "batched signal delivered the wrong values")
+
+	local outcomes = service:GetMetricOutcomes("Validated")
+	check(
+		table.find(outcomes, "Ok") and table.find(outcomes, "VALIDATION_FAILED"),
+		"metrics hook missed Validated outcomes: " .. table.concat(outcomes, ",")
+	)
+	check(service:WasStartedSignalSeen() == true, "ServiceStarted / GetServiceAsync did not report the service")
 end, debug.traceback)
 
 resultRemote:FireServer(success, if success then nil else tostring(failure))

@@ -2,7 +2,7 @@
 
 Thread is a dependency-aware service framework and networking layer for Roblox. It provides structured services, typed client contracts, predictable startup and shutdown, middleware, validation, rate limiting, Promises, and small utility modules without runtime dependencies.
 
-[Documentation](https://realthonik.github.io/Thread/) · [Installation](https://realthonik.github.io/Thread/installation.html) · [API reference](https://realthonik.github.io/Thread/reference.html) · [Releases](https://github.com/realthonik/Thread/releases) · [Changelog](CHANGELOG.md)
+[Releases](https://github.com/realthonik/Thread/releases) · [Changelog](CHANGELOG.md)
 
 ## Why Thread
 
@@ -122,16 +122,50 @@ Thread performs startup in this order:
 5. Await `ThreadStart` for each healthy service.
 6. Publish service readiness and resolve `Thread.Start()` and `Thread.OnStart()`.
 
-`Thread.Stop()` awaits `ThreadStop` in reverse dependency order. Failed services and their dependents are skipped. A failed critical service rejects startup.
+`Thread.Stop()` awaits `ThreadStop` in reverse dependency order, and only for services whose `ThreadInit` succeeded. Failed services and their dependents are skipped and keep the `"Failed"` status. A failed critical service rejects startup.
 
-See the [graphical execution model](https://realthonik.github.io/Thread/services.html#the-lifecycle) for the complete flow.
+Set `InitTimeout`, `StartTimeout` or `StopTimeout` (seconds) on a service to fail a hook that takes too long. A Promise returned by the hook is cancelled when it times out; a hook that yields directly keeps running in the background.
+
+```lua
+Thread.CreateService({ Name = "DataService", InitTimeout = 10, ThreadInit = loadProfiles })
+```
+
+Wait for one service instead of all of them:
+
+```lua
+Thread.GetServiceAsync("DataService"):andThen(function(DataService) ... end)
+Thread.ServiceStarted:Connect(function(name, service) print(name, "started") end)
+```
+
+In Studio, `Thread.ReloadService(newDefinition)` stops a running service, rebuilds its remotes and starts the new definition with the same `Name`. Clients must call `BuildClient` again afterwards.
+
+## Networking features
+
+**Async client methods.** Every client method `Foo` also has `FooAsync`, which returns a Promise instead of yielding:
+
+```lua
+MoneyService:GetMoneyAsync():andThen(print):catch(warn)
+```
+
+**Batched signals.** `Thread.CreateBatchedSignal()` queues server-to-client fires and sends them once per frame as one remote call per player, in order. Use it for many small, frequent updates.
+
+**Server-side Property helpers.** `Property:Observe(fn)` works on the server, where `fn(value, player)` gets `player == nil` for `:Set` and the affected player for per-player changes. `Property:SetFilter(predicate, value)` sets an override for every current player who matches, for example one team.
+
+**Middleware arguments.** Inbound and outbound middleware may change, insert or remove arguments in `args`. `args.n` follows those changes unless the middleware sets it itself.
+
+**Rate limits.** `RateLimit` and `InvokeRateLimit` are calls per second per player and remote. `0` blocks the remote completely; use `math.huge` for no limit. Property reads use the service's `InvokeRateLimit`.
+
+**Metrics.** `Thread.Channel.SetMetricsHook(fn)` receives one event per server-side Method call and inbound Signal: `Service`, `Remote`, `Kind`, `Player`, `Outcome` (`"Ok"` or an error code such as `"RATE_LIMITED"`), `Duration` and `PayloadBytes`.
+
+**Validation from `thread.config.json`.** `scripts/generate.py` writes `src/Generated/Policies.luau` with validators for the argument types listed in the config (`number`, `string`, `boolean`, `Instance`, `Player`, table types and optional `T?`; other types accept anything). Enable them with `Thread.Configure({ GeneratedValidation = true })` before `Thread.Start()`. A service's own `RemotePolicies` entry wins over the generated one.
+
+A low-level `Channel.On` or `Channel.SetFunction` name can't match a service name that uses the same remote class; Thread reports the clash instead of failing later.
 
 ## Project layout
 
 ```text
 src/                     Runtime package
-Tests/                   Unit and Studio integration tests
-docs/                    Documentation website
+Tests/                   Unit, Lune and Studio integration tests
 generated/               Standalone generated contracts for tooling
 scripts/generate.py      Metadata and type generator
 thread.config.json       Package and generation source of truth
@@ -158,6 +192,12 @@ python scripts/generate.py --check
 python scripts/test_generate.py
 ```
 
+Run the Studio-free tests for Promise and the utility modules:
+
+```powershell
+lune run Tests/Lune/run
+```
+
 Run static checks and build the release asset:
 
 ```powershell
@@ -174,18 +214,6 @@ The optional Studio integration job uses:
 ```powershell
 ./scripts/run_studio_tests.ps1
 ```
-
-## Documentation
-
-The website contains the detailed guides that previously lived in this README:
-
-- [Services and lifecycle](https://realthonik.github.io/Thread/services.html)
-- [Client tables and networking](https://realthonik.github.io/Thread/client-table.html)
-- [Dependencies, middleware, and failure](https://realthonik.github.io/Thread/dependencies-middleware.html)
-- [Configuration and low-level Channel API](https://realthonik.github.io/Thread/configuration.html)
-- [Promise](https://realthonik.github.io/Thread/promise.html)
-- [Utility modules](https://realthonik.github.io/Thread/utilities.html)
-- [Cheat sheet and API tables](https://realthonik.github.io/Thread/reference.html)
 
 ## License
 

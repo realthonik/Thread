@@ -61,7 +61,11 @@ function EnumList.new(name: string, names: { string }): EnumList
 
 	for i, itemName in ipairs(names) do
 		assert(type(itemName) == "string" and #itemName > 0, "EnumList.new: every enum name must be a non-empty string")
-		assert(self[itemName] == nil, ("EnumList.new: duplicate enum name '%s'"):format(itemName))
+		assert(
+			(EnumList :: any)[itemName] == nil,
+			("EnumList.new: enum name '%s' is reserved by an EnumList method"):format(itemName)
+		)
+		assert(rawget(self, itemName) == nil, ("EnumList.new: duplicate enum name '%s'"):format(itemName))
 
 		local item = createEnumItem(itemName, i, self)
 		self[itemName] = item

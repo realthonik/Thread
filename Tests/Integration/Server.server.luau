@@ -29,6 +29,19 @@ local logConnection = LogService.MessageOut:Connect(function(message)
 	end
 end)
 
+local metricOutcomes: { [string]: { [string]: boolean } } = {}
+Thread.Channel.SetMetricsHook(function(event)
+	if event.Service == "IntegrationService" then
+		metricOutcomes[event.Remote] = metricOutcomes[event.Remote] or {}
+		metricOutcomes[event.Remote][event.Outcome] = true
+	end
+end)
+
+local startedServices: { string } = {}
+Thread.ServiceStarted:Connect(function(name: string)
+	table.insert(startedServices, name)
+end)
+
 local IntegrationService = Thread.CreateService({
 	Name = "IntegrationService",
 	MaxPayloadBytes = 256,
@@ -46,13 +59,23 @@ local IntegrationService = Thread.CreateService({
 			function(_player, args)
 				return args[1] ~= "block"
 			end,
+			function(_player, args)
+				-- Appending must reach the handler (args.n follows the change).
+				if args[1] == "append" then
+					table.insert(args, "added")
+				end
+				return true
+			end,
 		},
 	},
 	Client = {
 		Ping = Thread.CreateSignal(),
+		Burst = Thread.CreateBatchedSignal(),
 		State = Thread.CreateProperty("initial"),
 	},
 })
+
+local lastObservedState: string? = nil
 
 function IntegrationService.Client:Echo(_player: Player, ...: any): ...any
 	return ...
@@ -83,11 +106,39 @@ function IntegrationService.Client:SetState(_player: Player, value: string): boo
 	return true
 end
 
+function IntegrationService.Client:GetObservedState(_player: Player): string?
+	return lastObservedState
+end
+
+function IntegrationService.Client:RequestBurst(player: Player): boolean
+	self.Burst:Fire(player, 1)
+	self.Burst:Fire(player, nil, "second")
+	self.Burst:Fire(player, 3)
+	return true
+end
+
+function IntegrationService.Client:GetMetricOutcomes(_player: Player, remote: string): { string }
+	local outcomes = {}
+	for outcome in pairs(metricOutcomes[remote] or {}) do
+		table.insert(outcomes, outcome)
+	end
+	table.sort(outcomes)
+	return outcomes
+end
+
+function IntegrationService.Client:WasStartedSignalSeen(_player: Player): boolean
+	return table.find(startedServices, "IntegrationService") ~= nil
+		and Thread.GetServiceAsync("IntegrationService"):await() == IntegrationService
+end
+
 function IntegrationService:ThreadInit()
 	return Thread.Promise.delay(0.02)
 end
 
 function IntegrationService:ThreadStart()
+	self.Client.State:Observe(function(value: string)
+		lastObservedState = value
+	end)
 	return Thread.Promise.delay(0.02):andThen(function()
 		self.Client.Ping:Connect(function(player: Player, message: string)
 			if message == "from-client" then
@@ -99,6 +150,7 @@ end
 
 function IntegrationService:ThreadStop()
 	logConnection:Disconnect()
+	Thread.Channel.SetMetricsHook(nil)
 end
 
 local finished = false

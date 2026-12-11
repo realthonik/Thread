@@ -31,6 +31,8 @@ export type Promise<T = any> = typeof(setmetatable(
 		_handled: boolean,
 		_rejectInternal: (any) -> (),
 		_adopted: any?,
+		_consumers: number,
+		_protected: boolean,
 	},
 	Promise
 ))
@@ -82,6 +84,8 @@ function Promise.new(
 		_handled = false,
 		_rejectInternal = function() end,
 		_adopted = nil,
+		_consumers = 0,
+		_protected = false,
 	}, Promise)
 	local settlementLocked = false
 
@@ -171,10 +175,15 @@ function Promise.new(
 		settlementLocked = true
 		settleRejected(err, isCancelledError(err))
 	end
-	local success, err = pcall(executor, resolve, reject, onCancel)
-	if not success then
-		reject(err)
-	end
+	-- The executor runs on its own thread so one that yields (task.wait,
+	-- :await, ...) never blocks the caller of Promise.new. task.spawn resumes
+	-- it immediately, so executors that settle synchronously still do.
+	task.spawn(function()
+		local success, err = pcall(executor, resolve, reject, onCancel)
+		if not success then
+			reject(err)
+		end
+	end)
 	return self
 end
 
@@ -411,9 +420,26 @@ function Promise.fromEvent(event: RBXScriptSignal | EventLike, predicate: ((...a
 	end)
 end
 
+-- Called when a promise created by :andThen on `self` is cancelled. Once
+-- every consumer has gone away, nothing can observe `self` any more, so it is
+-- cancelled too (which in turn releases its own parent). Promises marked
+-- `_protected` (Thread's internal lifecycle promises) are never cancelled
+-- this way.
+function Promise:_releaseConsumer()
+	self._consumers -= 1
+	if self._consumers <= 0 and self._state == "Pending" and not self._protected then
+		self:cancel("every consumer was cancelled")
+	end
+end
+
 function Promise:andThen(onResolve: ((any) -> any)?, onReject: ((any) -> any)?): Promise
 	self._handled = true
-	return Promise.new(function(resolve, reject)
+	self._consumers += 1
+	local parent = self
+	return Promise.new(function(resolve, reject, onCancel)
+		onCancel(function()
+			parent:_releaseConsumer()
+		end)
 		local function handleResolve(value: any)
 			if type(onResolve) ~= "function" then
 				resolve(value)
@@ -466,20 +492,35 @@ function Promise:finally(callback: () -> any): Promise
 	end)
 end
 
+-- Rejects if `self` has not settled within `seconds`. When the timeout wins
+-- (or the returned promise is cancelled) the source is released, so work such
+-- as Promise.fromEvent connections or Promise.delay timers is cleaned up
+-- unless something else is still waiting on it.
 function Promise:timeout(seconds: number, timeoutError: any?): Promise
 	assert(type(seconds) == "number" and seconds >= 0, "Promise:timeout seconds must be non-negative")
 	return Promise.new(function(resolve, reject, onCancel)
 		local settled = false
+		local inner: any = nil
 		local timer = task.delay(seconds, function()
-			if not settled then
-				settled = true
-				reject(timeoutError or ("Promise timed out after %.3gs"):format(seconds))
+			if settled then
+				return
 			end
+			settled = true
+			-- Release the source first: rejecting resumes awaiting threads
+			-- immediately, and they should observe the cleanup as done.
+			if inner then
+				inner:cancel("timed out")
+			end
+			reject(timeoutError or ("Promise timed out after %.3gs"):format(seconds))
 		end)
 		onCancel(function()
+			settled = true
 			pcall(task.cancel, timer)
+			if inner then
+				inner:cancel("timeout cancelled")
+			end
 		end)
-		self:andThen(function(value)
+		inner = self:andThen(function(value)
 			if not settled then
 				settled = true
 				pcall(task.cancel, timer)
@@ -517,6 +558,7 @@ end
 
 function Promise:await(): any
 	self._handled = true
+	self._consumers += 1
 	if self._state == "Resolved" then
 		return self._value
 	end

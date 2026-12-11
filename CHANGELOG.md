@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `FooAsync` Promise variants for every client method.
+- `Thread.GetServiceAsync(name)` and the `Thread.ServiceStarted` signal.
+- `InitTimeout`, `StartTimeout` and `StopTimeout` service options.
+- `Thread.CreateBatchedSignal()` for per-frame batched server-to-client fires, plus the `batched` signal option in `thread.config.json`.
+- Server-side `Property:Observe` and `Property:SetFilter(predicate, value)`.
+- `Channel.SetMetricsHook` (also `Channel.Configure({ MetricsHook = fn })`) for per-call outcome, timing and payload size.
+- Generated argument validators (`src/Generated/Policies.luau`), enabled with `Thread.Configure({ GeneratedValidation = true })`.
+- `Thread.ReloadService` for hot-reloading a running service in Studio.
+- `TimerUtil.Trailing` for a debounce that waits for calls to stop.
+- Studio-free Lune tests for Promise and the utility modules (`lune run Tests/Lune/run`), run in CI.
+- Generated `FooAsync` types and a `ThreadPromise<T>` type in the client type files.
+
+### Fixed
+
+- Property read remotes are now rate limited (`InvokeRateLimit`).
+- Middleware that inserts or removes arguments no longer drops them: `args.n` follows the change.
+- Requiring Thread on the client no longer errors after `WaitTimeout` when the server never loads Thread.
+- `Promise:timeout` now cancels its source when it fires; cancelling the last consumer of a Promise cancels the Promise.
+- `Promise.new` no longer blocks the caller when its executor yields.
+- A crash inside startup now rejects `Thread.Start()` instead of leaving it (and `Thread.Stop()`) pending forever.
+- `ThreadStop` no longer runs for services whose `ThreadInit` failed, and `Thread.Stop()` keeps the `"Failed"` status.
+- `Signal:FireAll`, `Signal:FireExcept` and `Property` updates no longer throw on send errors; `FireExcept` runs outbound middleware once per recipient.
+- Low-level remotes that share a service name now fail with a clear message.
+- Client methods built without a manifest now raise `TRANSPORT_ERROR` RemoteErrors like the manifest path.
+- The generator keeps table types such as `{ x: number }` in unnamed signal arguments and rejects Luau keywords, reserved type names, `Server`, and members that collide with `FooAsync`.
+- `Trove:AttachToInstance` no longer destroys the trove when an instance is reparented through `nil`, and reacts to `Destroying`.
+- `EnumList` reports item names that shadow its methods as reserved instead of as duplicates.
+- The unit spec loads modules from `Packages.Thread` (it referenced `Packages.Promise` and similar paths that do not exist).
+- Added `.gitattributes` so Luau files stay LF and `stylua --check` passes on Windows checkouts.
+
+### Removed
+
+- The documentation website (`docs/`) and its version-badge generation.
+
 ## v1.2.2
 
 ### Added

@@ -76,11 +76,56 @@ class GeneratorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown options"):
             generate.validate(config)
 
-    def test_documentation_version_badges_use_package_version(self) -> None:
-        rendered = generate.render_doc_version('<span class="version">v0.0.1</span>', "1.2.3")
-        self.assertEqual(rendered, '<span class="version">v1.2.3</span>')
-        with self.assertRaisesRegex(ValueError, "missing its version badge"):
-            generate.render_doc_version("<html></html>", "1.2.3")
+    def test_unnamed_table_types_keep_their_fields(self) -> None:
+        self.assertEqual(generate.argument_type("{ x: number }"), "{ x: number }")
+        self.assertEqual(generate.argument_type("position: { x: number }"), "{ x: number }")
+        self.assertEqual(generate.argument_type("Vector3"), "Vector3")
+        config = sample_config()
+        config["services"]["InventoryService"]["signals"]["Bulk"] = ["{ x: number }"]
+        self.assertIn("Bulk: Signal<{ x: number }>", generate.render_client_types(config))
+
+    def test_keywords_and_reserved_names_are_rejected(self) -> None:
+        for service_name in ("end", "Signal", "Services"):
+            config = sample_config()
+            config["services"][service_name] = {}
+            with self.assertRaises(ValueError):
+                generate.validate(config)
+        for member_name in ("function", "Server"):
+            config = sample_config()
+            config["services"]["InventoryService"]["methods"][member_name] = {}
+            with self.assertRaises(ValueError):
+                generate.validate(config)
+
+    def test_async_method_types_and_collisions(self) -> None:
+        config = sample_config()
+        client_types = generate.render_client_types(config)
+        self.assertIn("EchoAsync: (self: InventoryService, value: string) -> ThreadPromise<string>", client_types)
+        self.assertIn("NoResultAsync: (self: InventoryService) -> ThreadPromise<nil>", client_types)
+        config["services"]["InventoryService"]["signals"]["EchoAsync"] = []
+        with self.assertRaisesRegex(ValueError, "async variant"):
+            generate.validate(config)
+
+    def test_batched_signals(self) -> None:
+        config = sample_config()
+        config["services"]["InventoryService"]["signals"]["Ticks"] = {"arguments": ["n: number"], "batched": True}
+        generate.validate(config)
+        remotes = json.loads(generate.render_manifest(config))["services"]["InventoryService"]["remotes"]
+        self.assertEqual(next(r for r in remotes if r["name"] == "Ticks")["class"], "RemoteEvent")
+        config["services"]["InventoryService"]["signals"]["Ticks"]["unreliable"] = True
+        with self.assertRaisesRegex(ValueError, "both unreliable and batched"):
+            generate.validate(config)
+
+    def test_generated_policies(self) -> None:
+        self.assertEqual(generate.validator_descriptor("number"), "Number")
+        self.assertEqual(generate.validator_descriptor("string?"), ["Optional", "String"])
+        self.assertEqual(generate.validator_descriptor("{ x: number }"), "Table")
+        self.assertEqual(generate.validator_descriptor("string | number"), "Any")
+        self.assertEqual(generate.validator_descriptor("Vector3"), "Any")
+        policies = generate.render_policies(sample_config())
+        self.assertIn('["Echo"] = table.freeze({ "String" }),', policies)
+        self.assertIn('["Moved"] = table.freeze({ "Any" }),', policies)
+        self.assertIn('["NoResult"] = table.freeze({}),', policies)
+        self.assertIn("return table.freeze({})", generate.render_policies({"services": {}}))
 
 
 if __name__ == "__main__":

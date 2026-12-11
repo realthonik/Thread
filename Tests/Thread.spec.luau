@@ -16,16 +16,17 @@
 
 local Packages = game:GetService("ReplicatedStorage"):WaitForChild("Packages")
 
-local Promise = require(Packages.Promise)
-local Channel = require(Packages.Channel)
-local ThreadModuleScript = Packages.Thread :: ModuleScript
+-- Rojo maps src/ to the Thread ModuleScript; every other module is its child.
+local ThreadModuleScript = Packages:WaitForChild("Thread") :: ModuleScript
+local Promise = require(ThreadModuleScript.Promise)
+local Channel = require(ThreadModuleScript.Channel)
 
-local Signal = require(Packages.Util.Signal)
-local Trove = require(Packages.Util.Trove)
-local TableUtil = require(Packages.Util.TableUtil)
-local Option = require(Packages.Util.Option)
-local EnumList = require(Packages.Util.EnumList)
-local TimerUtil = require(Packages.Util.TimerUtil)
+local Signal = require(ThreadModuleScript.Util.Signal)
+local Trove = require(ThreadModuleScript.Util.Trove)
+local TableUtil = require(ThreadModuleScript.Util.TableUtil)
+local Option = require(ThreadModuleScript.Util.Option)
+local EnumList = require(ThreadModuleScript.Util.EnumList)
+local TimerUtil = require(ThreadModuleScript.Util.TimerUtil)
 
 local TestRunner = require(script.Parent.TestRunner)
 
@@ -46,8 +47,8 @@ TestRunner.Test("Thread exposes the generated typed client facade", function()
 end)
 
 TestRunner.Test("Thread rejects Client tables that diverge from the generated manifest", function()
-	local packageClone = Packages:Clone()
-	packageClone.Name = "ManifestMismatchPackages"
+	local packageClone = ThreadModuleScript:Clone()
+	packageClone.Name = "ManifestMismatchThread"
 	packageClone.Parent = game:GetService("ReplicatedStorage")
 
 	local generated = packageClone.Generated
@@ -56,7 +57,7 @@ TestRunner.Test("Thread rejects Client tables that diverge from the generated ma
 	manifestFixture.Name = "ServiceManifest"
 	manifestFixture.Parent = generated
 
-	local thread = require(packageClone.Thread) :: any
+	local thread = require(packageClone) :: any
 	thread.CreateService({
 		Name = "ManifestService",
 		Client = {
@@ -1078,6 +1079,201 @@ end)
 TestRunner.Test("TimerUtil rejects negative intervals", function()
 	assert(not pcall(TimerUtil.Debounce, function() end, -1), "Debounce accepted a negative interval")
 	assert(not pcall(TimerUtil.Throttle, function() end, -1), "Throttle accepted a negative interval")
+end)
+
+--------------------------------------------------
+-- Lifecycle fixes and features
+--------------------------------------------------
+
+TestRunner.Test("ThreadStop is skipped for services whose ThreadInit failed", function()
+	local thread = FreshThread()
+	local stopRan = false
+	thread.CreateService({
+		Name = "InitFails",
+		ThreadInit = function()
+			error("expected init failure")
+		end,
+		ThreadStop = function()
+			stopRan = true
+		end,
+	})
+	thread.Start():await()
+	thread.Stop():await()
+	assert(not stopRan, "ThreadStop ran for a service that never initialized")
+	assert(thread.GetServiceStatus("InitFails") == "Failed", "Stop() overwrote the Failed status")
+end)
+
+TestRunner.Test("Lifecycle timeouts fail a hung hook and cancel its Promise", function()
+	local thread = FreshThread()
+	local cancelled = false
+	thread.CreateService({
+		Name = "Hangs",
+		InitTimeout = 0.05,
+		ThreadInit = function()
+			return Promise.new(function(_resolve, _reject, onCancel)
+				onCancel(function()
+					cancelled = true
+				end)
+			end)
+		end,
+	})
+	thread.Start():await()
+	assert(thread.GetServiceStatus("Hangs") == "Failed", "a hung ThreadInit did not time out")
+	assert(cancelled, "the timed-out ThreadInit Promise was not cancelled")
+	assert(not pcall(thread.CreateService, { Name = "BadTimeout", StartTimeout = 0 }), "zero timeout accepted")
+	thread.Stop():await()
+end)
+
+TestRunner.Test("Thread.GetServiceAsync and ServiceStarted report started services", function()
+	local thread = FreshThread()
+	local startedNames = {}
+	thread.ServiceStarted:Connect(function(name)
+		table.insert(startedNames, name)
+	end)
+	thread.CreateService({ Name = "Works" })
+	thread.CreateService({
+		Name = "Breaks",
+		ThreadStart = function()
+			error("expected start failure")
+		end,
+	})
+	local pending = thread.GetServiceAsync("Works")
+	thread.Start():await()
+	assert(pending:await() == thread.GetService("Works"), "GetServiceAsync resolved with the wrong service")
+	assert(table.find(startedNames, "Works") and not table.find(startedNames, "Breaks"), "ServiceStarted fired wrongly")
+	assert(not pcall(function()
+		thread.GetServiceAsync("Breaks"):await()
+	end), "GetServiceAsync resolved for a failed service")
+	assert(not pcall(function()
+		thread.GetServiceAsync("Missing"):await()
+	end), "GetServiceAsync resolved for an unknown service")
+	thread.Stop():await()
+end)
+
+TestRunner.Test("Thread.ReloadService swaps a running service", function()
+	local thread = FreshThread()
+	local log = {}
+	thread.CreateService({
+		Name = "Reloadable",
+		ThreadStop = function()
+			table.insert(log, "stop-old")
+		end,
+	})
+	thread.Start():await()
+	local replacement = thread
+		.ReloadService({
+			Name = "Reloadable",
+			ThreadInit = function()
+				table.insert(log, "init-new")
+			end,
+			ThreadStart = function()
+				table.insert(log, "start-new")
+			end,
+		})
+		:await()
+	assert(thread.GetService("Reloadable") == replacement, "registry still points at the old service")
+	assert(table.concat(log, ",") == "stop-old,init-new,start-new", "reload order: " .. table.concat(log, ","))
+	assert(thread.GetServiceStatus("Reloadable") == "Started", "reloaded service is not marked Started")
+	thread.Stop():await()
+end)
+
+TestRunner.Test("Channel turns generated validator descriptors into validators", function()
+	local number = Channel.ValidatorFromDescriptor("Number")
+	local optionalString = Channel.ValidatorFromDescriptor({ "Optional", "String" })
+	assert(number(1) and not number("1"), "Number descriptor")
+	assert(optionalString(nil) and optionalString("x") and not optionalString(1), "Optional descriptor")
+	assert(not pcall(Channel.ValidatorFromDescriptor, "Nope"), "unknown descriptor accepted")
+end)
+
+--------------------------------------------------
+-- Channel fixes and features
+--------------------------------------------------
+
+TestRunner.Test("Property reads are rate limited and observable on the server", function()
+	local serviceName = "SpecService_PropertyServer"
+	local client = { Score = Channel.CreateProperty(1) }
+	Channel.WrapService(serviceName, client, { InvokeRateLimit = 5 })
+	local score = client.Score :: any
+	assert(score._bucketKey == serviceName .. ".Score" and score._rateLimit == 5, "Property read is not rate limited")
+
+	local seen = {}
+	local connection = score:Observe(function(value, player)
+		table.insert(seen, { value, player })
+	end)
+	score:Set(2)
+	task.wait()
+	connection:Disconnect()
+	assert(#seen == 2 and seen[1][1] == 1 and seen[2][1] == 2 and seen[2][2] == nil, "server Observe did not report")
+	score:SetFilter(function()
+		return true
+	end, 3) -- no-op without players, must not error
+	Channel.Destroy(serviceName)
+end)
+
+TestRunner.Test("Batched signals are published in the manifest", function()
+	local serviceName = "SpecService_Batched"
+	local client = { Burst = Channel.CreateBatchedSignal() }
+	Channel.WrapService(serviceName, client)
+	local remote = game:GetService("ReplicatedStorage").ThreadChannel.RemoteEvent[serviceName].Burst
+	assert(remote:GetAttribute("ThreadBatched") == true, "batched remote is not marked")
+	local manifest = Channel.GetServiceManifest(serviceName)
+	assert(manifest[1].Class == "RemoteEvent" and manifest[1].Batched == true, "batched manifest entry is wrong")
+	client.Burst:FireAll("no players yet")
+	client.Burst:FireExcept(nil :: any, "still no players")
+	Channel.Destroy(serviceName)
+end)
+
+TestRunner.Test("Low-level remotes and services cannot share a name", function()
+	local serviceName = "SpecService_Clash"
+	Channel.WrapService(serviceName, { Ping = function() end })
+	local ok, err = pcall(Channel.SetFunction, serviceName, function() end)
+	assert(not ok and string.find(tostring(err), "conflicts", 1, true), "low-level name clash was not reported")
+	Channel.Destroy(serviceName)
+end)
+
+TestRunner.Test("Channel metrics hook accepts and clears a function", function()
+	Channel.SetMetricsHook(function() end)
+	assert(type(Channel.MetricsHook) == "function", "metrics hook was not stored")
+	Channel.SetMetricsHook(nil)
+	assert(Channel.MetricsHook == nil, "metrics hook was not cleared")
+	assert(not pcall(Channel.SetMetricsHook, 5 :: any), "non-function metrics hook accepted")
+end)
+
+TestRunner.Test("Trove:AttachToInstance survives a reparent through nil", function()
+	local trove = Trove.new()
+	local folder = Instance.new("Folder")
+	folder.Parent = workspace
+	trove:AttachToInstance(folder)
+	folder.Parent = nil
+	folder.Parent = workspace
+	task.wait()
+	assert(
+		pcall(function()
+			trove:Add(function() end)
+		end),
+		"a same-frame reparent destroyed the trove"
+	)
+	folder:Destroy()
+	task.wait()
+	assert(not pcall(function()
+		trove:Add(function() end)
+	end), "destroying the instance did not destroy the trove")
+end)
+
+TestRunner.Test("EnumList reports method names as reserved", function()
+	local ok, err = pcall(EnumList.new, "Reserved", { "FromName" })
+	assert(not ok and string.find(tostring(err), "reserved", 1, true), "reserved enum name not reported")
+end)
+
+TestRunner.Test("TimerUtil.Trailing runs once after the burst", function()
+	local calls = {}
+	local trailing = TimerUtil.Trailing(function(value)
+		table.insert(calls, value)
+	end, 0.02)
+	trailing("a")
+	trailing("b")
+	task.wait(0.1)
+	assert(#calls == 1 and calls[1] == "b", "Trailing did not run once with the last arguments")
 end)
 
 local passed, failed = TestRunner.RunAll()
