@@ -16,7 +16,7 @@
 <a class="skip-link" href="#main">Skip to content</a>
 <header class="masthead">
 	<a class="logo" href="index.html" aria-label="Thread home"><svg class="logo-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9"/><path d="M7 20c5-11 13 3 18-8"/><circle cx="25" cy="12" r="2.6"/></svg><span>Thread</span></a>
-	<span class="version">v1.2.2</span>
+	<span class="version">v1.3.0</span>
 	<nav class="masthead-links" aria-label="Primary">
 		<a href="installation.html">Guide</a>
 		<a href="reference.html">API</a>
@@ -80,7 +80,7 @@
 		<li>Every <code>Client</code> method receives <code>self</code> (the <code>Client</code> table itself — not the outer service) and <code>player</code> (automatically injected — the client can't fake this) as its first two arguments, then whatever the client passed.</li>
 		<li><code>self.Server</code> is a back-reference to the outer service table, so a <code>Client</code> method can call the "real" implementation: <code>self.Server:GetMoney(player)</code>.</li>
 		<li><code>Thread.CreateSignal()</code> / <code>Thread.CreateProperty(v)</code> are just <strong>markers</strong>. When <code>Thread.Start()</code> calls <code>Channel.WrapService</code>, it walks the <code>Client</code> table and replaces each marker <strong>in place</strong> with a real Signal/Property object.</li>
-		<li><code>Thread.CreateSignal</code>, <code>Thread.CreateUnreliableSignal</code>, and <code>Thread.CreateProperty</code> are literally the same functions as <code>Channel.CreateSignal</code>/<code>Channel.CreateUnreliableSignal</code>/<code>Channel.CreateProperty</code> — re-exported for convenience.</li>
+		<li><code>Thread.CreateSignal</code>, <code>Thread.CreateUnreliableSignal</code>, <code>Thread.CreateBatchedSignal</code>, and <code>Thread.CreateProperty</code> are literally the same functions as their <code>Channel.*</code> counterparts — re-exported for convenience.</li>
 	</ul>
 
 	<h2>Which one do I use?</h2>
@@ -91,8 +91,28 @@
 		<tr><td>Server wants to push a one-off event ("you leveled up", "explosion at X")</td><td><strong>Signal</strong></td></tr>
 		<tr><td>A value needs to stay in sync and be readable at any time, including for a client who joins late</td><td><strong>Property</strong></td></tr>
 		<tr><td>A cosmetic, high-frequency event where occasional packet loss is fine (footstep VFX)</td><td><strong>UnreliableSignal</strong> (<code>Thread.CreateUnreliableSignal()</code>)</td></tr>
+		<tr><td>Many small server-to-client updates per frame that must all arrive in order (damage numbers, inventory diffs)</td><td><strong>BatchedSignal</strong> (<code>Thread.CreateBatchedSignal()</code>)</td></tr>
 	</table>
 	</div>
+
+	<h2 id="calling-methods">Calling Methods: yielding or async</h2>
+	<p>
+		On the client, <code>MoneyService:GetMoney()</code> yields until the server answers. Every
+		method <code>Foo</code> also has a <code>FooAsync</code> variant that returns a
+		<a href="promise.html">Promise</a> instead, so you can add timeouts, run calls in
+		parallel, or keep going without yielding:
+	</p>
+	<pre><code>MoneyService:GetMoneyAsync()
+    :timeout(<span class="tok-string">5</span>)
+    :andThen(<span class="tok-keyword">function</span>(balance)
+        <span class="tok-func">print</span>(<span class="tok-string">"Balance:"</span>, balance)
+    <span class="tok-keyword">end</span>)
+    :catch(<span class="tok-func">warn</span>) <span class="tok-comment">-- RemoteErrors and timeouts both land here</span></code></pre>
+	<p>
+		The Promise resolves with the first return value, or with a <code>table.pack</code> of
+		all of them when the method returns more than one. If the service already exposes a member
+		named <code>FooAsync</code>, that member is used instead.
+	</p>
 
 	<h2>Using a Signal</h2>
 	<pre><code><span class="tok-comment">-- Server</span>
@@ -115,6 +135,22 @@ MoneyService.MoneyChanged:Connect(<span class="tok-keyword">function</span>(newB
 		<code>:Connect(fn)</code> receives <code>(player, ...)</code>.
 	</p>
 
+	<h3 id="batched-signals">Batched signals</h3>
+	<p>
+		A Signal created with <code>Thread.CreateBatchedSignal()</code> queues every server-to-client
+		fire and sends the queue once per frame (on <code>Heartbeat</code>) as a single remote call
+		per player. The client's <code>:Connect</code> handler still runs once per fire, in order,
+		with <code>nil</code> arguments preserved. Client-to-server fires are not batched.
+	</p>
+	<pre><code>Client = {
+    DamageDealt = Thread.CreateBatchedSignal(),
+}
+
+<span class="tok-comment">-- Server: 50 fires this frame become one network call to that player</span>
+<span class="tok-keyword">for</span> _, hit <span class="tok-keyword">in</span> hits <span class="tok-keyword">do</span>
+    self.Client.DamageDealt:Fire(player, hit.Position, hit.Amount)
+<span class="tok-keyword">end</span></code></pre>
+
 	<h2>Using a Property</h2>
 	<pre><code><span class="tok-comment">-- Server</span>
 self.Client.Jackpot:Set(<span class="tok-string">500</span>)              <span class="tok-comment">-- new value, broadcast to everyone (see override note below)</span>
@@ -123,7 +159,15 @@ self.Client.Jackpot:Set(<span class="tok-string">500</span>)              <span 
 <span class="tok-comment">-- Per-player overrides (e.g. a personalized value only one player sees):</span>
 self.Client.Jackpot:SetFor(player, <span class="tok-string">9999</span>)
 self.Client.Jackpot:GetFor(player)     <span class="tok-comment">-- 9999 for that player, the default for everyone else</span>
-self.Client.Jackpot:ClearFor(player)   <span class="tok-comment">-- back to the shared default</span></code></pre>
+self.Client.Jackpot:ClearFor(player)   <span class="tok-comment">-- back to the shared default</span>
+
+<span class="tok-comment">-- Override for every current player who matches, e.g. one team:</span>
+self.Client.Jackpot:SetFilter(<span class="tok-keyword">function</span>(p) <span class="tok-keyword">return</span> p.Team == redTeam <span class="tok-keyword">end</span>, <span class="tok-string">750</span>)
+
+<span class="tok-comment">-- React to changes on the server (player is nil for :Set):</span>
+self.Client.Jackpot:Observe(<span class="tok-keyword">function</span>(value, player)
+    <span class="tok-func">print</span>(<span class="tok-string">"Jackpot changed to"</span>, value, player)
+<span class="tok-keyword">end</span>)</code></pre>
 
 	<pre><code><span class="tok-comment">-- Client</span>
 <span class="tok-func">print</span>(MoneyService.Jackpot:Get())  <span class="tok-comment">-- last known value, synchronously</span>
@@ -141,6 +185,11 @@ MoneyService.Jackpot:Observe(<span class="tok-keyword">function</span>(value)
 		<code>Property</code> fetches its own current value synchronously the first time a
 		client builds it, so late-joining players never see a stale/default value.
 	</p>
+	<p>
+		<code>:SetFilter</code> only affects players who are in the game when you call it; call it
+		again, or use <code>:SetFor</code>, for players who join later. Property reads are rate
+		limited with the service's <code>InvokeRateLimit</code>, just like Methods.
+	</p>
 
 	<p>
 		There's also <code>Property:Destroy()</code> (both sides), which disconnects the
@@ -152,9 +201,9 @@ MoneyService.Jackpot:Observe(<span class="tok-keyword">function</span>(value)
 	<h2>How Networking Actually Works Under the Hood</h2>
 	<p>Understanding this makes debugging a lot easier.</p>
 	<ol>
-		<li>The first time <code>Channel.luau</code> loads (server or client), it creates (or, on the client, waits for) a folder at <code>ReplicatedStorage.ThreadChannel</code>. All Remote instances live under here.</li>
+		<li>When <code>Channel.luau</code> loads on the server, it creates a folder at <code>ReplicatedStorage.ThreadChannel</code>. All Remote instances live under here. The client only waits for that folder once it first needs a Remote, so using Thread's Promise or Util modules on the client never depends on the server.</li>
 		<li>When the server calls <code>Channel.WrapService("MoneyService", clientTable, opts)</code>, for every key in <code>clientTable</code> it creates one Remote object per key, under a namespaced folder: e.g. a Method named <code>GetMoney</code> becomes a <code>RemoteFunction</code> at <code>ReplicatedStorage.ThreadChannel.RemoteFunction.MoneyService.GetMoney</code>. Namespacing by service name means two different services can both expose a method called <code>GetMoney</code> without colliding.</li>
-		<li>Every Remote gets a Roblox <strong>Attribute</strong> called <code>ThreadKind</code> set to <code>"Method"</code>, <code>"Signal"</code>, or <code>"Property"</code>. This is how the client later figures out how to wrap each Remote — pure metadata, doesn't touch Lua state at all.</li>
+		<li>Every Remote gets a Roblox <strong>Attribute</strong> called <code>ThreadKind</code> set to <code>"Method"</code>, <code>"Signal"</code>, or <code>"Property"</code> (batched Signals also get <code>ThreadBatched = true</code>). This is how the client later figures out how to wrap each Remote — pure metadata, doesn't touch Lua state at all.</li>
 		<li>After every Remote has been created and the service lifecycle succeeds, Thread creates a ready marker at <code>ReplicatedStorage.ThreadChannel.Services.&lt;ServiceName&gt;</code>.</li>
 		<li><code>Channel.BuildClient("MoneyService")</code> waits for that ready marker, reads its exact JSON manifest, waits for every listed Remote, and builds the appropriate wrappers. This prevents incomplete or uninitialized proxies.</li>
 	</ol>
@@ -167,10 +216,27 @@ MoneyService.Jackpot:Observe(<span class="tok-keyword">function</span>(value)
 		method, Signal, and Property types without a manual cast. Services omitted from the
 		configuration remain available through <code>Thread.Channel.BuildClient</code> as dynamic proxies.
 	</p>
+	<p>
+		The generated types include every <code>FooAsync</code> variant, typed as
+		<code>ThreadPromise&lt;T&gt;</code>. Mark a signal with <code>"batched": true</code> in
+		<code>thread.config.json</code> when the server creates it with
+		<code>Thread.CreateBatchedSignal()</code>.
+	</p>
 
 	<h2>Errors, Validators, and Payload Limits</h2>
 	<p>Wrapped Methods preserve legitimate nil results. Middleware rejection, rate limiting, validation failure, oversized payloads, and handler failure each produce a structured error with a stable <code>Code</code>. Catch calls with <code>pcall</code> and check <code>Channel.IsRemoteError(errorValue)</code>.</p>
 	<p>Use a service's <code>RemotePolicies</code> table to assign <code>Arguments</code> validators, <code>AllowExtraArguments</code>, <code>RateLimit</code>, or <code>MaxPayloadBytes</code> to one Method or Signal. Built-ins are available through <code>Thread.Validators</code>.</p>
+	<h3 id="generated-validation">Validators generated from the config</h3>
+	<p>
+		<code>scripts/generate.py</code> also writes <code>src/Generated/Policies.luau</code>, with an
+		argument validator for each Method and Signal argument declared in
+		<code>thread.config.json</code>: <code>number</code>, <code>string</code>, <code>boolean</code>,
+		<code>Instance</code>, <code>Player</code>, table types, and optional <code>T?</code>. Other
+		types accept any value. Turn them on before starting:
+	</p>
+	<pre><code>Thread.Configure({ GeneratedValidation = <span class="tok-keyword">true</span> })
+Thread.Start()</code></pre>
+	<p>A service's own <code>RemotePolicies</code> entry always wins over the generated one for that member.</p>
 	<p>
 		At runtime, the server's <code>Client</code> table creates the Remote hierarchy. When a
 		generated contract exists, Thread verifies that hierarchy against it before publishing

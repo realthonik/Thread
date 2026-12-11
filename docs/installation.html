@@ -16,7 +16,7 @@
 <a class="skip-link" href="#main">Skip to content</a>
 <header class="masthead">
 	<a class="logo" href="index.html" aria-label="Thread home"><svg class="logo-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9"/><path d="M7 20c5-11 13 3 18-8"/><circle cx="25" cy="12" r="2.6"/></svg><span>Thread</span></a>
-	<span class="version">v1.2.2</span>
+	<span class="version">v1.3.0</span>
 	<nav class="masthead-links" aria-label="Primary">
 		<a href="installation.html">Guide</a>
 		<a href="reference.html">API</a>
@@ -64,7 +64,7 @@
 │   ├── init.luau        <span class="tok-comment">-- Wally/Rojo package root + lifecycle</span>
 │   ├── Channel.luau     <span class="tok-comment">-- everything networking-related (RemoteEvents/Functions)</span>
 │   ├── Promise.luau     <span class="tok-comment">-- async primitive used by Thread.Start()/OnStart()</span>
-│   ├── Generated/       <span class="tok-comment">-- generated package metadata</span>
+│   ├── Generated/       <span class="tok-comment">-- generated metadata, manifest, typed clients, validators</span>
 │   └── Util/
 │       ├── Signal.luau      <span class="tok-comment">-- fast in-process pub/sub (no Instance overhead)</span>
 │       ├── Trove.luau       <span class="tok-comment">-- cleanup/janitor helper</span>
@@ -72,10 +72,12 @@
 │       ├── Option.luau      <span class="tok-comment">-- explicit nil-handling wrapper</span>
 │       ├── EnumList.luau    <span class="tok-comment">-- custom, comparable enums</span>
 │       ├── MathUtil.luau    <span class="tok-comment">-- lerp, range remapping, fuzzy equality</span>
-│       └── TimerUtil.luau   <span class="tok-comment">-- debounce/throttle function wrappers</span>
+│       └── TimerUtil.luau   <span class="tok-comment">-- debounce/throttle/trailing function wrappers</span>
 ├── Tests/
 │   ├── TestRunner.luau   <span class="tok-comment">-- ~30-line assert-based test runner, no TestEZ</span>
-│   └── Thread.spec.luau  <span class="tok-comment">-- the actual test suite</span>
+│   ├── Thread.spec.luau  <span class="tok-comment">-- the Studio unit suite</span>
+│   ├── Integration/      <span class="tok-comment">-- server + client Studio test place</span>
+│   └── Lune/run.luau     <span class="tok-comment">-- Studio-free tests: lune run Tests/Lune/run</span>
 ├── generated/            <span class="tok-comment">-- service manifest and static client types</span>
 ├── default.project.json  <span class="tok-comment">-- published package model</span>
 ├── dev.project.json      <span class="tok-comment">-- local development/test place</span>
@@ -90,8 +92,8 @@
 	<h2>Installation</h2>
 	<h3>Roblox Studio asset (recommended)</h3>
 	<ol>
-		<li>Open the <a href="https://github.com/realthonik/Thread/releases">Thread releases page</a> and select <code>v1.2.2</code>.</li>
-		<li>Download <code>Thread.v1.2.2.rbxm</code> from the release assets.</li>
+		<li>Open the <a href="https://github.com/realthonik/Thread/releases">Thread releases page</a> and select <code>v1.3.0</code>.</li>
+		<li>Download <code>Thread.v1.3.0.rbxm</code> from the release assets.</li>
 		<li>Drag the file into Roblox Studio.</li>
 		<li>Move the resulting <code>Thread</code> ModuleScript to <code>ReplicatedStorage.Packages</code>.</li>
 	</ol>
@@ -115,7 +117,7 @@ local Thread = require(ReplicatedStorage.Packages.Thread)</code></pre>
 }</code></pre>
 
 	<h3>Wally (available after registry publication)</h3>
-	<p>Thread includes a valid Wally manifest, but the package must exist in the official registry before this command will work. Verify that <a href="https://wally.run/package/realthonik/thread">realthonik/thread</a> lists version <code>1.2.2</code>; otherwise use the Studio asset above.</p>
+	<p>Thread includes a valid Wally manifest, but the package must exist in the official registry before this command will work. Verify that <a href="https://wally.run/package/realthonik/thread">realthonik/thread</a> lists version <code>1.3.0</code>; otherwise use the Studio asset above.</p>
 	<h4>Install Wally with Rokit</h4>
 	<p>If <code>wally --version</code> already prints a version, skip this setup. Otherwise, install <a href="https://github.com/rojo-rbx/rokit">Rokit</a> using the command for your platform.</p>
 	<p>Windows PowerShell:</p>
@@ -131,7 +133,7 @@ wally --version</code></pre>
 	<h4>Add Thread to a game</h4>
 	<p>Create a Wally manifest with <code>wally init</code> if your game does not already have <code>wally.toml</code>. Add Thread to its dependencies:</p>
 	<pre><code>[dependencies]
-Thread = "realthonik/thread@1.2.2"</code></pre>
+Thread = "realthonik/thread@1.3.0"</code></pre>
 	<p>Run <code>wally install</code> from the directory containing <code>wally.toml</code>, then map Wally's <code>Packages</code> directory into <code>ReplicatedStorage.Packages</code> with Rojo.</p>
 	<pre><code>"ReplicatedStorage": {
   "Packages": {
@@ -147,7 +149,7 @@ wally manifest-to-json
 wally package --list
 wally login
 wally publish</code></pre>
-	<p>Complete GitHub device authorization using the <code>realthonik</code> account. A successful upload prints <code>Package published successfully!</code>. Verify the exact version on the <a href="https://wally.run/package/realthonik/thread">Wally package page</a> afterward. Wally package versions are immutable, so a correction requires a new version rather than republishing <code>1.2.2</code>.</p>
+	<p>Complete GitHub device authorization using the <code>realthonik</code> account. A successful upload prints <code>Package published successfully!</code>. Verify the exact version on the <a href="https://wally.run/package/realthonik/thread">Wally package page</a> afterward. Wally package versions are immutable, so a correction requires a new version rather than republishing <code>1.3.0</code>.</p>
 
 	<h3>Manual installation</h3>
 	<p>If you are not using Wally, preserve the package hierarchy under a ModuleScript named <code>Thread</code>:</p>

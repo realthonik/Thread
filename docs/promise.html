@@ -16,7 +16,7 @@
 <a class="skip-link" href="#main">Skip to content</a>
 <header class="masthead">
 	<a class="logo" href="index.html" aria-label="Thread home"><svg class="logo-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9"/><path d="M7 20c5-11 13 3 18-8"/><circle cx="25" cy="12" r="2.6"/></svg><span>Thread</span></a>
-	<span class="version">v1.2.2</span>
+	<span class="version">v1.3.0</span>
 	<nav class="masthead-links" aria-label="Primary">
 		<a href="installation.html">Guide</a>
 		<a href="reference.html">API</a>
@@ -68,10 +68,10 @@
 		<tr><td><code>promise:andThen(onResolve?, onReject?)</code></td><td>Standard chaining. Returns a new promise.</td></tr>
 		<tr><td><code>promise:catch(onReject)</code></td><td>Shorthand for <code>:andThen(nil, onReject)</code>.</td></tr>
 		<tr><td><code>promise:finally(callback)</code></td><td>Runs <code>callback()</code> regardless of outcome, then passes the original result/error through.</td></tr>
-		<tr><td><code>promise:timeout(seconds, err?)</code></td><td>Rejects if <code>promise</code> hasn't settled within <code>seconds</code>. Doesn't cancel the underlying work, just stops waiting for it.</td></tr>
+		<tr><td><code>promise:timeout(seconds, err?)</code></td><td>Rejects if <code>promise</code> hasn't settled within <code>seconds</code>. When it times out, the source is cancelled too (closing <code>fromEvent</code> connections and <code>delay</code> timers) unless something else is still waiting on it.</td></tr>
 		<tr><td><code>promise:await()</code></td><td>Yields the current thread until settled; returns the value or <code>error()</code>s with the rejection reason.</td></tr>
 		<tr><td><code>promise:getState()</code></td><td>Returns <code>"Pending"</code>, <code>"Resolved"</code>, <code>"Rejected"</code>, or <code>"Cancelled"</code>.</td></tr>
-		<tr><td><code>promise:cancel(reason?)</code></td><td>Cancels pending work, runs registered cleanup, and enters the <code>"Cancelled"</code> state.</td></tr>
+		<tr><td><code>promise:cancel(reason?)</code></td><td>Cancels pending work, runs registered cleanup, and enters the <code>"Cancelled"</code> state. Cancelling the last <code>:andThen</code> consumer of a Promise cancels that Promise as well.</td></tr>
 	</table>
 	</div>
 
@@ -79,7 +79,7 @@
 	<div class="table-wrap">
 	<table>
 		<tr><th>Function</th><th>When to use it</th></tr>
-		<tr><td><code>Promise.new(function(resolve, reject, onCancel) ... end)</code></td><td>Wrap async work and optionally register cancellation cleanup.</td></tr>
+		<tr><td><code>Promise.new(function(resolve, reject, onCancel) ... end)</code></td><td>Wrap async work and optionally register cancellation cleanup. The executor runs on its own thread, so it may yield without blocking the caller; one that settles immediately still does so synchronously.</td></tr>
 		<tr><td><code>Promise.resolve(value)</code> / <code>Promise.reject(err)</code></td><td>Build an already-settled promise.</td></tr>
 		<tr><td><code>Promise.cancelled(reason?)</code></td><td>Build a cancelled Promise.</td></tr>
 		<tr><td><code>Promise.all({...})</code></td><td>Every promise must succeed; one failure rejects the whole batch immediately.</td></tr>
@@ -111,6 +111,12 @@ someSlowPromise:timeout(<span class="tok-string">5</span>):catch(<span class="to
 Promise.fromEvent(player.CharacterAdded):andThen(<span class="tok-keyword">function</span>(character)
     <span class="tok-func">print</span>(character.Name, <span class="tok-string">"spawned"</span>)
 <span class="tok-keyword">end</span>)
+
+<span class="tok-comment">-- Call a server Method without yielding (client):</span>
+MoneyService:GetMoneyAsync():andThen(<span class="tok-func">print</span>):catch(<span class="tok-func">warn</span>)
+
+<span class="tok-comment">-- Wait for one specific service to start:</span>
+Thread.GetServiceAsync(<span class="tok-string">"DataService"</span>):andThen(<span class="tok-func">print</span>)
 
 <span class="tok-comment">-- First to settle wins:</span>
 Promise.race({ promiseA, promiseB }):andThen(<span class="tok-func">print</span>)

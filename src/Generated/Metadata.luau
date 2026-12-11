@@ -3,7 +3,7 @@
 
 return table.freeze({
 	Name = "realthonik/thread",
-	Version = "1.2.2",
+	Version = "1.3.0",
 	Description = "A dependency-aware service framework and networking layer for Roblox",
 	License = "MPL-2.0",
 	Authors = table.freeze({ "realthonik" }),

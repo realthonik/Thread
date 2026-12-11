@@ -8,17 +8,19 @@ Thread is a dependency-aware service framework and networking layer for Roblox. 
 
 - Services initialize and start in dependency order.
 - Client methods, Signals, and Properties are declared beside server behavior.
-- Remote payloads can be validated, limited, and transformed through middleware.
+- Remote payloads can be validated (including validators generated from your config), limited, and transformed through middleware.
+- Client methods can be called with or without yielding (`GetMoney()` or `GetMoneyAsync()`), and frequent updates can be batched per frame.
 - Service readiness is published only after a successful lifecycle.
-- Startup, shutdown, retries, timeouts, and cancellation use a built-in Promise implementation.
+- Startup, shutdown, retries, timeouts, and cancellation use a built-in Promise implementation; lifecycle hooks can have their own timeouts.
+- A metrics hook reports the outcome, timing and payload size of every service remote call.
 - The runtime is pure Luau and has no third-party dependencies.
 
 ## Install
 
 ### Roblox Studio asset
 
-1. Open the [`v1.2.2` release](https://github.com/realthonik/Thread/releases/tag/v1.2.2).
-2. Download `Thread.v1.2.2.rbxm`.
+1. Open the [`v1.3.0` release](https://github.com/realthonik/Thread/releases/tag/v1.3.0).
+2. Download `Thread.v1.3.0.rbxm`.
 3. Drag it into Roblox Studio.
 4. Move the `Thread` ModuleScript to `ReplicatedStorage.Packages`.
 
@@ -46,11 +48,11 @@ Map `src` as the `Thread` ModuleScript:
 
 ### Wally
 
-The repository includes a Wally manifest for `realthonik/thread@1.2.2`. Check the [Wally package page](https://wally.run/package/realthonik/thread) before installing because corrected versions must be published separately and Wally versions are immutable. Use the Studio asset when `1.2.2` is not listed.
+The repository includes a Wally manifest for `realthonik/thread@1.3.0`. Check the [Wally package page](https://wally.run/package/realthonik/thread) before installing because corrected versions must be published separately and Wally versions are immutable. Use the Studio asset when `1.3.0` is not listed.
 
 ```toml
 [dependencies]
-Thread = "realthonik/thread@1.2.2"
+Thread = "realthonik/thread@1.3.0"
 ```
 
 ## Quick start
@@ -106,6 +108,7 @@ local Thread = require(ReplicatedStorage.Packages.Thread)
 local MoneyService = Thread.Channel.BuildClient("MoneyService")
 
 print(MoneyService:GetMoney())
+MoneyService:GetMoneyAsync():andThen(print) -- same call, without yielding
 MoneyService.MoneyChanged:Connect(function(balance)
     print("New balance:", balance)
 end)

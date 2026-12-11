@@ -16,7 +16,7 @@
 <a class="skip-link" href="#main">Skip to content</a>
 <header class="masthead">
 	<a class="logo" href="index.html" aria-label="Thread home"><svg class="logo-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9"/><path d="M7 20c5-11 13 3 18-8"/><circle cx="25" cy="12" r="2.6"/></svg><span>Thread</span></a>
-	<span class="version">v1.2.2</span>
+	<span class="version">v1.3.0</span>
 	<nav class="masthead-links" aria-label="Primary">
 		<a href="installation.html">Guide</a>
 		<a href="reference.html">API</a>
@@ -123,14 +123,20 @@
 		transform them, and returns <code>false</code> to stop the chain. Multiple middleware
 		functions run in the order given, each seeing the previous one's mutations.
 	</p>
+	<p>
+		That includes adding or removing arguments with <code>table.insert</code> /
+		<code>table.remove</code>: the argument count (<code>args.n</code>) follows the change, so an
+		appended argument reaches your handler. Set <code>args.n</code> yourself if you need exact
+		control over trailing <code>nil</code>s.
+	</p>
 
 	<div class="table-wrap">
 	<table>
 		<tr><th>On a...</th><th>Inbound runs when...</th><th>Outbound runs when...</th></tr>
 		<tr>
 			<td>Method</td>
-			<td>the client calls it, before your handler runs. Returning <code>false</code> means your handler never executes and the client gets <code>nil</code> back.</td>
-			<td>your handler returns, before the result is sent back. Returning <code>false</code> sends <code>nil</code> instead.</td>
+			<td>the client calls it, before your handler runs. Returning <code>false</code> means your handler never executes and the client gets a <code>MIDDLEWARE_REJECTED</code> RemoteError.</td>
+			<td>your handler returns, before the result is sent back. Returning <code>false</code> sends an <code>OUTBOUND_REJECTED</code> RemoteError instead.</td>
 		</tr>
 		<tr>
 			<td>Signal</td>
@@ -146,10 +152,11 @@
 	</div>
 
 	<p>
-		For <code>Outbound</code> on <code>Signal:FireAll</code>/<code>:FireExcept</code> and
-		<code>Property:Set</code>, there's no single target player yet (it's going to
-		everyone), so middleware there is called with <code>player = nil</code> — write your
-		middleware to handle that if you use those.
+		For <code>Outbound</code> on <code>Signal:FireAll</code> and <code>Property:Set</code>,
+		there's no single target player (it's going to everyone), so middleware there is called
+		with <code>player = nil</code> — write your middleware to handle that if you use those.
+		<code>Signal:FireExcept</code> runs outbound middleware once per recipient, with that
+		player and its own copy of the arguments.
 	</p>
 
 	<p>
@@ -187,6 +194,12 @@ Thread.Start():catch(<span class="tok-keyword">function</span>(err)
 		log a warning and are skipped, along with services that depend on them. Unrelated services continue normally. Only mark
 		a service <code>Critical</code> if the game genuinely can't function without it
 		(typically: your data-persistence service).
+	</p>
+
+	<p>
+		A hook that never finishes counts as a failure too once you set
+		<code>InitTimeout</code>/<code>StartTimeout</code>/<code>StopTimeout</code> — see
+		<a href="services.html#lifecycle-timeouts">Lifecycle timeouts</a>.
 	</p>
 
 	<div class="page-nav">

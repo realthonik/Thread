@@ -16,7 +16,7 @@
 <a class="skip-link" href="#main">Skip to content</a>
 <header class="masthead">
 	<a class="logo" href="index.html" aria-label="Thread home"><svg class="logo-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9"/><path d="M7 20c5-11 13 3 18-8"/><circle cx="25" cy="12" r="2.6"/></svg><span>Thread</span></a>
-	<span class="version">v1.2.2</span>
+	<span class="version">v1.3.0</span>
 	<nav class="masthead-links" aria-label="Primary">
 		<a href="installation.html">Guide</a>
 		<a href="reference.html">API</a>
@@ -104,13 +104,30 @@
 			phase for services whose initialization and dependencies succeeded. Use this
 			for logic that depends on other healthy services being fully initialized.
 		</li>
-		<li><strong><code>ThreadStop(self)</code></strong> runs during <code>Thread.Stop()</code> in reverse dependency order.</li>
+		<li><strong><code>ThreadStop(self)</code></strong> runs during <code>Thread.Stop()</code> in reverse dependency order, only for services whose <code>ThreadInit</code> succeeded.</li>
 	</ul>
 	<p>
 		This two-phase split exists specifically to avoid startup-order bugs: by the time any
 		<code>ThreadStart</code> runs, every healthy service has completed
-		<code>ThreadInit</code>. Failed services and their dependents are skipped.
+		<code>ThreadInit</code>. Failed services and their dependents are skipped, and keep the
+		<code>"Failed"</code> status even after <code>Thread.Stop()</code>.
 	</p>
+
+	<h3 id="lifecycle-timeouts">Lifecycle timeouts</h3>
+	<p>
+		Set <code>InitTimeout</code>, <code>StartTimeout</code>, or <code>StopTimeout</code> (in seconds)
+		to fail a hook that takes too long. A timed-out hook counts as a normal failure, so a
+		<code>Critical</code> service rejects startup. A Promise returned by the hook is cancelled when
+		it times out; a hook that yields directly keeps running in the background.
+	</p>
+	<pre><code>Thread.CreateService({
+    Name = <span class="tok-string">"DataService"</span>,
+    Critical = <span class="tok-keyword">true</span>,
+    InitTimeout = <span class="tok-string">10</span>, <span class="tok-comment">-- give up on loading after 10 seconds</span>
+    ThreadInit = <span class="tok-keyword">function</span>(self)
+        <span class="tok-keyword">return</span> self:LoadProfiles() <span class="tok-comment">-- returns a Promise</span>
+    <span class="tok-keyword">end</span>,
+})</code></pre>
 
 	<div class="callout">
 		<div class="callout-title">Works identically on the client</div>
@@ -157,7 +174,7 @@ Thread.Start():catch(<span class="tok-func">warn</span>)</code></pre>
 		<li>For every service with a <code>Client</code> table, calls <code>Channel.WrapService(...)</code> to bind it to real Remote instances (server-only).</li>
 		<li>Calls <code>ThreadInit</code> on every service, in dependency order.</li>
 		<li>Calls <code>ThreadStart</code> on every healthy service, in dependency order, after the initialization phase finishes.</li>
-		<li>Publishes the exact client manifest and resolves the Promise returned by <code>Thread.OnStart()</code>.</li>
+		<li>Fires <code>Thread.ServiceStarted</code> as each service starts, then publishes the exact client manifest and resolves the Promise returned by <code>Thread.OnStart()</code>.</li>
 	</ol>
 	<p>
 		If a service marked <code>Critical = true</code> fails at step 3 or 4, steps after it
@@ -177,6 +194,52 @@ Thread.Start():catch(<span class="tok-func">warn</span>)</code></pre>
 
 	<pre><code><span class="tok-comment">-- Dependents stop before their dependencies.</span>
 Thread.Stop():await()</code></pre>
+
+	<p>
+		If startup itself crashes (an internal error rather than a failing hook), the start
+		Promise rejects with <code>Startup crashed: ...</code> instead of staying pending, so
+		<code>Thread.Stop()</code> can still finish.
+	</p>
+
+	<h2 id="waiting-for-one-service">Waiting for one service</h2>
+	<p>
+		<code>Thread.GetServiceAsync(name)</code> resolves with a service as soon as its own
+		<code>ThreadStart</code> finishes, without waiting for the rest of startup. It rejects
+		if startup ends without that service starting (it failed, or was never registered).
+		<code>Thread.ServiceStarted</code> fires <code>(name, service)</code> for every service
+		that starts.
+	</p>
+	<pre><code>Thread.GetServiceAsync(<span class="tok-string">"DataService"</span>):andThen(<span class="tok-keyword">function</span>(DataService)
+    DataService:Preload()
+<span class="tok-keyword">end</span>):catch(<span class="tok-func">warn</span>)
+
+Thread.ServiceStarted:Connect(<span class="tok-keyword">function</span>(name, service)
+    <span class="tok-func">print</span>(name, <span class="tok-string">"is running"</span>)
+<span class="tok-keyword">end</span>)</code></pre>
+
+	<h2 id="hot-reload">Hot reload in Studio</h2>
+	<p>
+		<code>Thread.ReloadService(newDefinition)</code> replaces a running service while you
+		iterate in Studio. It runs the old service's <code>ThreadStop</code>, tears down its
+		remotes, then binds, initializes, starts, and publishes the new definition with the same
+		<code>Name</code>. It returns a Promise for the new service and is refused outside Studio.
+	</p>
+	<pre><code><span class="tok-comment">-- Pass a definition table; don't call Thread.CreateService again after Start.</span>
+Thread.ReloadService({
+    Name = <span class="tok-string">"MoneyService"</span>,
+    Client = {
+        GetMoney = <span class="tok-keyword">function</span>(self, player) <span class="tok-keyword">return</span> <span class="tok-string">0</span> <span class="tok-keyword">end</span>,
+    },
+    ThreadStart = <span class="tok-keyword">function</span>(self)
+        <span class="tok-func">print</span>(<span class="tok-string">"new MoneyService running"</span>)
+    <span class="tok-keyword">end</span>,
+}):catch(<span class="tok-func">warn</span>)</code></pre>
+	<div class="callout">
+		<div class="callout-title">What a reload doesn't update</div>
+		Other services keep any reference they already took to the old table, and clients must
+		call <code>Channel.BuildClient</code> again to reach the new remotes. Every dependency must
+		already be running and start earlier than the reloaded service.
+	</div>
 
 	<div class="callout warn">
 		<div class="callout-title">The most important thing to internalize</div>

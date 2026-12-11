@@ -16,7 +16,7 @@
 <a class="skip-link" href="#main">Skip to content</a>
 <header class="masthead">
 	<a class="logo" href="index.html" aria-label="Thread home"><svg class="logo-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9"/><path d="M7 20c5-11 13 3 18-8"/><circle cx="25" cy="12" r="2.6"/></svg><span>Thread</span></a>
-	<span class="version">v1.2.2</span>
+	<span class="version">v1.3.0</span>
 	<nav class="masthead-links" aria-label="Primary">
 		<a href="installation.html">Guide</a>
 		<a href="reference.html">API</a>
@@ -73,7 +73,9 @@
 			override per-service with <code>RateLimit</code>/<code>InvokeRateLimit</code> fields
 			on <code>Thread.CreateService({...})</code>, or globally via
 			<code>Channel.Configure({...})</code>. Signals are dropped when empty. Methods receive a
-			structured <code>RATE_LIMITED</code> error, and warning output is throttled.
+			structured <code>RATE_LIMITED</code> error, and warning output is throttled. Property
+			reads use the Method limit. A limit of <code>0</code> blocks the remote completely; use
+			<code>math.huge</code> for no limit.
 		</li>
 		<li><strong>Payload limits</strong>: wrapped calls default to 64 KiB and reject oversized, cyclic, or unsupported payloads before user handlers run.</li>
 		<li>
@@ -89,13 +91,15 @@
 		<code>InvokeServer</code> calls (i.e. calling a <code>Client</code> Method from the
 		client) — that's standard Roblox behavior, not something Thread adds protection for.
 		If you need one, wrap the call:
-		<code>Promise.new(function(resolve) resolve(MyService:SomeMethod()) end):timeout(5)</code>.
+		<code>MyService:SomeMethodAsync():timeout(5)</code> (see
+		<a href="client-table.html#calling-methods">async Methods</a>).
 	</div>
 
 	<h2>Configuration</h2>
 	<pre><code>Thread.Configure({
     Debug = <span class="tok-keyword">true</span>,                  <span class="tok-comment">-- verbose [Thread]/[Channel] logging, off by default</span>
     HaltOnCriticalFailure = <span class="tok-keyword">false</span>,  <span class="tok-comment">-- see Dependencies, Middleware & Failure</span>
+    GeneratedValidation = <span class="tok-keyword">false</span>,    <span class="tok-comment">-- apply validators generated from thread.config.json</span>
 })
 
 Channel.Configure({
@@ -104,6 +108,7 @@ Channel.Configure({
     DefaultMaxPayloadBytes = <span class="tok-string">65536</span>,
     InvokeClientTimeout = <span class="tok-string">15</span>,
     WaitTimeout = <span class="tok-string">15</span>, <span class="tok-comment">-- how long the client waits for server-created Remotes to appear</span>
+    MetricsHook = <span class="tok-keyword">function</span>(event) <span class="tok-keyword">end</span>, <span class="tok-comment">-- optional, see Metrics below</span>
 })</code></pre>
 	<p>
 		Call <code>Thread.Configure</code>/<code>Channel.Configure</code> once, early, before
@@ -111,6 +116,21 @@ Channel.Configure({
 		developing — it prints every service registration, remote creation, and lifecycle
 		step — but noisy in production, hence the <code>false</code> default.
 	</p>
+
+	<h2 id="metrics">Metrics</h2>
+	<p>
+		<code>Channel.SetMetricsHook(fn)</code> calls <code>fn(event)</code> once for every
+		server-side Method call and inbound Signal of a service. Use it to feed dashboards or
+		spot abuse. The hook runs inline, so keep it cheap; pass <code>nil</code> to remove it.
+	</p>
+	<pre><code>Thread.Channel.SetMetricsHook(<span class="tok-keyword">function</span>(event)
+    <span class="tok-comment">-- event.Service, event.Remote, event.Kind ("Method" | "Signal"), event.Player</span>
+    <span class="tok-comment">-- event.Outcome: "Ok" or a code such as "RATE_LIMITED" or "VALIDATION_FAILED"</span>
+    <span class="tok-comment">-- event.Duration (seconds on the server), event.PayloadBytes (estimate, may be nil)</span>
+    <span class="tok-keyword">if</span> event.Outcome ~= <span class="tok-string">"Ok"</span> <span class="tok-keyword">then</span>
+        <span class="tok-func">warn</span>(event.Service, event.Remote, event.Outcome)
+    <span class="tok-keyword">end</span>
+<span class="tok-keyword">end</span>)</code></pre>
 
 	<h2>The Low-Level Channel API</h2>
 	<p>
@@ -144,6 +164,10 @@ Channel.FireServer(<span class="tok-string">"PlayerJumped"</span>)</code></pre>
 		Reach for the <code>Client</code> table approach first; use this low-level API when a
 		full service <code>Client</code> entry feels like overkill for a single throwaway
 		event.
+	</p>
+	<p>
+		A low-level name can't match the name of a service that uses the same Remote class:
+		Thread raises a clear "conflicts with the Thread service" error instead of failing later.
 	</p>
 
 	<div class="page-nav">

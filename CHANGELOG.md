@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v1.3.0
+
+### Changed
+
+- README and documentation site updated for v1.3.0: async methods, batched signals, lifecycle timeouts, `GetServiceAsync`, hot reload, metrics, generated validation, and the corrected middleware and Promise behaviour.
 
 ### Added
 

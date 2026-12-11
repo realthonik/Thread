@@ -16,7 +16,7 @@
 <a class="skip-link" href="#main">Skip to content</a>
 <header class="masthead">
 	<a class="logo" href="index.html" aria-label="Thread home"><svg class="logo-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9"/><path d="M7 20c5-11 13 3 18-8"/><circle cx="25" cy="12" r="2.6"/></svg><span>Thread</span></a>
-	<span class="version">v1.2.2</span>
+	<span class="version">v1.3.0</span>
 	<nav class="masthead-links" aria-label="Primary">
 		<a href="installation.html">Guide</a>
 		<a href="reference.html">API</a>
@@ -107,7 +107,12 @@ trove:Clean()               <span class="tok-comment">-- clean up everything so 
 trove:Destroy()              <span class="tok-comment">-- same as :Clean() — the trove is done</span>
 
 <span class="tok-keyword">local</span> sub = trove:Extend()  <span class="tok-comment">-- a nested Trove, auto-cleaned when the parent is</span>
-trove:AttachToInstance(someInstance) <span class="tok-comment">-- auto :Destroy() once someInstance leaves the game</span></code></pre>
+trove:AttachToInstance(someInstance) <span class="tok-comment">-- auto :Destroy() once someInstance is destroyed or leaves the game</span></code></pre>
+	<p>
+		<code>:AttachToInstance</code> checks on the next resumption cycle, so moving an instance
+		through <code>nil</code> (<code>Parent = nil</code>, then a new parent, in one step) doesn't
+		destroy the trove.
+	</p>
 	<p>
 		<code>Trove</code> figures out the right cleanup method automatically based on the
 		value's type (<code>Destroy</code> for Instances, <code>Disconnect</code> for
@@ -216,6 +221,8 @@ Direction:FromValue(<span class="tok-string">1</span>)                <span clas
 		mutate an item's fields, which is what makes <code>==</code> comparisons reliable.
 	</p>
 
+	<p>Item names can't reuse an EnumList method name (<code>BelongsTo</code>, <code>GetEnumItems</code>, <code>GetName</code>, <code>FromName</code>, <code>FromValue</code>, <code>new</code>); <code>EnumList.new</code> reports them as reserved.</p>
+
 	<h2 id="mathutil"><code>MathUtil</code></h2>
 	<p>
 		Small numeric helpers Roblox's own <code>math</code> library doesn't already provide
@@ -241,7 +248,7 @@ MathUtil.FuzzyEquals(<span class="tok-string">0.1</span> + <span class="tok-stri
 
 	<h2 id="timerutil"><code>TimerUtil</code></h2>
 	<p>
-		Debounce/throttle wrappers for rate-limiting how often a function runs.
+		Debounce/throttle/trailing wrappers for controlling how often a function runs.
 	</p>
 	<pre><code><span class="tok-keyword">local</span> onClick = Thread.TimerUtil.Debounce(<span class="tok-keyword">function</span>()
     <span class="tok-func">print</span>(<span class="tok-string">"clicked"</span>)
@@ -256,11 +263,19 @@ button.MouseButton1Click:Connect(onClick) <span class="tok-comment">-- ignores c
 		it to at most once per <code>seconds</code>. Both return a new wrapped function; they
 		don't mutate <code>fn</code>.
 	</p>
-	<div class="callout warn">
-		<div class="callout-title">No trailing call</div>
-		Calls dropped during the cooldown/interval are simply discarded — neither function queues
-		a trailing call to run once the window reopens.
-	</div>
+	<p>
+		Calls dropped by <code>Debounce</code> or <code>Throttle</code> are discarded; neither
+		queues a trailing call. When you want the opposite (run once, after the calls stop), use
+		<code>Trailing(fn, seconds)</code>: every call restarts the wait, and <code>fn</code> runs
+		once with the last call's arguments.
+	</p>
+	<pre><code><span class="tok-keyword">local</span> search = Thread.TimerUtil.Trailing(<span class="tok-keyword">function</span>(text)
+    <span class="tok-func">print</span>(<span class="tok-string">"Searching for"</span>, text)
+<span class="tok-keyword">end</span>, <span class="tok-string">0.3</span>)
+
+textBox:GetPropertyChangedSignal(<span class="tok-string">"Text"</span>):Connect(<span class="tok-keyword">function</span>()
+    search(textBox.Text) <span class="tok-comment">-- runs 0.3s after the player stops typing</span>
+<span class="tok-keyword">end</span>)</code></pre>
 
 	<div class="page-nav">
 		<a href="promise.html">

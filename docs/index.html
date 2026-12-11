@@ -16,7 +16,7 @@
 <a class="skip-link" href="#main">Skip to content</a>
 <header class="masthead">
 	<a class="logo" href="index.html" aria-label="Thread home"><svg class="logo-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9"/><path d="M7 20c5-11 13 3 18-8"/><circle cx="25" cy="12" r="2.6"/></svg><span>Thread</span></a>
-	<span class="version">v1.2.2</span>
+	<span class="version">v1.3.0</span>
 	<nav class="masthead-links" aria-label="Primary">
 		<a href="installation.html">Guide</a>
 		<a href="reference.html">API</a>
@@ -70,7 +70,7 @@
 			<dl class="facts" aria-label="Project details">
 				<div><dt>Target</dt><dd>Roblox</dd></div>
 				<div><dt>Language</dt><dd>Strict Luau</dd></div>
-				<div><dt>Release</dt><dd><span class="version">v1.2.2</span></dd></div>
+				<div><dt>Release</dt><dd><span class="version">v1.3.0</span></dd></div>
 				<div><dt>Runtime deps</dt><dd>None</dd></div>
 			</dl>
 		</div>
@@ -122,7 +122,7 @@ Thread.<span class="fn">Start</span>():<span class="fn">catch</span>(warn)</code
 
 			<aside class="note">
 				<span class="note-mark" aria-hidden="true">i</span>
-				<p>On the client, <code>Channel.BuildClient("MoneyService")</code> returns a proxy with <code>:GetMoney()</code>, a connectable <code>MoneyChanged</code> signal, and an observable <code>Jackpot</code> property.</p>
+				<p>On the client, <code>Channel.BuildClient("MoneyService")</code> returns a proxy with <code>:GetMoney()</code> (or Promise-based <code>:GetMoneyAsync()</code>), a connectable <code>MoneyChanged</code> signal, and an observable <code>Jackpot</code> property.</p>
 			</aside>
 		</div>
 	</section>
@@ -134,9 +134,9 @@ Thread.<span class="fn">Start</span>():<span class="fn">catch</span>(warn)</code
 				<h2 id="handles-title">What Thread handles</h2>
 			</div>
 			<div class="features band-body">
-				<article class="feature"><span class="feature-num">01</span><h3>Service lifecycle</h3><p>Initializes dependencies first and stops services in reverse order.</p></article>
-				<article class="feature"><span class="feature-num">02</span><h3>Client APIs</h3><p>Builds remotes from each service's <code>Client</code> table.</p></article>
-				<article class="feature"><span class="feature-num">03</span><h3>Network controls</h3><p>Supports validation, middleware, rate limits, and invoke timeouts.</p></article>
+				<article class="feature"><span class="feature-num">01</span><h3>Service lifecycle</h3><p>Initializes dependencies first, enforces optional hook timeouts, and stops services in reverse order.</p></article>
+				<article class="feature"><span class="feature-num">02</span><h3>Client APIs</h3><p>Builds remotes from each service's <code>Client</code> table, with async method calls and per-frame batched signals.</p></article>
+				<article class="feature"><span class="feature-num">03</span><h3>Network controls</h3><p>Supports validation (including validators generated from your config), middleware, rate limits, timeouts, and a metrics hook.</p></article>
 				<article class="feature"><span class="feature-num">04</span><h3>Failure handling</h3><p>Skips unhealthy dependents and rejects startup when a critical service fails.</p></article>
 			</div>
 		</div>
@@ -162,7 +162,7 @@ Thread.<span class="fn">Start</span>():<span class="fn">catch</span>(warn)</code
 	</section>
 
 	<footer class="wrap site-footer">
-		<p>Thread <span class="version">v1.2.2</span></p>
+		<p>Thread <span class="version">v1.3.0</span></p>
 		<a href="installation.html">Next: Installation &amp; project structure <span aria-hidden="true">→</span></a>
 	</footer>
 </main>

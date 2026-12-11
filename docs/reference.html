@@ -16,7 +16,7 @@
 <a class="skip-link" href="#main">Skip to content</a>
 <header class="masthead">
 	<a class="logo" href="index.html" aria-label="Thread home"><svg class="logo-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9"/><path d="M7 20c5-11 13 3 18-8"/><circle cx="25" cy="12" r="2.6"/></svg><span>Thread</span></a>
-	<span class="version">v1.2.2</span>
+	<span class="version">v1.3.0</span>
 	<nav class="masthead-links" aria-label="Primary">
 		<a href="installation.html">Guide</a>
 		<a href="reference.html">API</a>
@@ -77,7 +77,9 @@
 		<tr><td>Get one of MY OWN registered services</td><td><code>Thread.GetService("X")</code></td><td><code>Thread.GetService("X")</code></td></tr>
 		<tr><td>Get a <strong>server</strong> service's Client API</td><td>— (already has direct access)</td><td><code>Channel.BuildClient("X")</code> — never <code>Thread.GetService</code></td></tr>
 		<tr><td>Fire a signal</td><td><code>self.Client.MySignal:Fire(player, ...)</code> / <code>:FireAll(...)</code> / <code>:FireExcept(p, ...)</code></td><td><code>proxy.MySignal:Fire(...)</code> (server inferred)</td></tr>
-		<tr><td>Read/set a property</td><td><code>:Get()</code> / <code>:Set(v)</code> / <code>:SetFor(p, v)</code> / <code>:GetFor(p)</code> / <code>:ClearFor(p)</code></td><td><code>:Get()</code> / <code>:Observe(fn)</code> only</td></tr>
+		<tr><td>Read/set a property</td><td><code>:Get()</code> / <code>:Set(v)</code> / <code>:SetFor(p, v)</code> / <code>:SetFilter(pred, v)</code> / <code>:GetFor(p)</code> / <code>:ClearFor(p)</code> / <code>:Observe(fn)</code></td><td><code>:Get()</code> / <code>:Observe(fn)</code> only</td></tr>
+		<tr><td>Call a server method without yielding</td><td>—</td><td><code>proxy:FooAsync(...)</code> returns a Promise</td></tr>
+		<tr><td>Wait for one of MY services to start</td><td><code>Thread.GetServiceAsync("X")</code></td><td><code>Thread.GetServiceAsync("X")</code></td></tr>
 	</table>
 	</div>
 
@@ -109,12 +111,13 @@
 	<div class="table-wrap">
 	<table>
 		<tr><th>Type</th><th>From</th><th>Shape</th></tr>
-		<tr><td><code>Thread.ServiceDef</code> / <code>Thread.Service</code></td><td>Thread</td><td>Client entries, dependencies, middleware, remote policies, limits, and all three lifecycle hooks.</td></tr>
+		<tr><td><code>Thread.ServiceDef</code> / <code>Thread.Service</code></td><td>Thread</td><td>Client entries, dependencies, middleware, remote policies, limits, all three lifecycle hooks, and <code>InitTimeout</code>/<code>StartTimeout</code>/<code>StopTimeout</code>.</td></tr>
 		<tr><td><code>Thread.RegisterResult</code></td><td>Thread</td><td><code>{ Module: ModuleScript, Success: boolean, Result: any, Error: any }</code></td></tr>
 		<tr><td><code>Thread.Middleware</code></td><td>Thread (re-exported from Channel)</td><td><code>{ Inbound: MiddlewareList?, Outbound: MiddlewareList? }</code></td></tr>
 		<tr><td><code>Channel.MiddlewareFn</code></td><td>Channel</td><td><code>(player: Player, args: {any}) -&gt; boolean</code></td></tr>
 		<tr><td><code>Channel.WrapOptions</code></td><td>Channel</td><td>Middleware, remote policies, rate limits, payload limits, and deferred readiness.</td></tr>
 		<tr><td><code>Channel.RemotePolicy</code> / <code>Channel.RemoteError</code></td><td>Channel</td><td>Per-remote validation rules and structured Method failures.</td></tr>
+		<tr><td><code>Channel.MetricsEvent</code> / <code>Channel.MetricsHook</code></td><td>Channel</td><td><code>{ Service, Remote, Kind, Player?, Outcome, Duration, PayloadBytes? }</code> and the hook that receives it.</td></tr>
 		<tr><td><code>Promise.Promise&lt;T&gt;</code></td><td>Promise</td><td>The Promise type itself.</td></tr>
 		<tr><td><code>Signal.Signal</code> / <code>Signal.Connection</code></td><td>Util/Signal</td><td>The Util Signal's own types.</td></tr>
 		<tr><td><code>Trove.Trackable</code> / <code>Trove.SignalLike</code></td><td>Util/Trove</td><td>What kinds of values <code>Trove:Add</code>/<code>:Connect</code> accept.</td></tr>
@@ -129,12 +132,19 @@
 		Wally — just <code>pcall</code> + <code>assert</code>).
 	</p>
 	<ol>
-		<li>Put the contents of <code>src/</code> under <code>ReplicatedStorage/Packages</code> and put <code>Tests/</code> under <code>ServerScriptService/Tests</code>.</li>
+		<li>Build the test place with <code>rojo build dev.project.json --output build/ThreadTests.rbxlx</code> (it maps <code>src/</code> to <code>ReplicatedStorage.Packages.Thread</code> and <code>Tests/</code> to <code>ServerScriptService.Tests</code>) and open it.</li>
 		<li>Start a Play/Test session in Studio, then paste into the Command Bar:
 			<pre><code><span class="tok-func">require</span>(<span class="tok-func">game</span>.ServerScriptService.Tests[<span class="tok-string">"Thread.spec"</span>])</code></pre>
 		</li>
 		<li>Read the Output window — <code>[PASS]</code>/<code>[FAIL]</code> per test case, with a summary line at the end.</li>
 	</ol>
+	<p>
+		Promise and the Util modules also have Studio-free tests that run with
+		<a href="https://github.com/lune-org/lune" target="_blank" rel="noopener">Lune</a> (installed
+		by <code>rokit install</code>) and in CI:
+	</p>
+	<pre><code>lune run Tests/Lune/run</code></pre>
+	<p>The full server + client suite runs in Studio through <code>scripts/run_studio_tests.ps1</code>.</p>
 
 	<h2 id="troubleshooting">Troubleshooting</h2>
 
@@ -166,8 +176,12 @@
 		<tr><td><code>Thread.OnStart()</code></td><td>Returns an independent observer Promise for startup, safe to call any time.</td></tr>
 		<tr><td><code>Thread.Stop()</code> / <code>Thread.OnStop()</code></td><td>Stops services in reverse dependency order and destroys networking state.</td></tr>
 		<tr><td><code>Thread.GetServiceStatus(name)</code></td><td>Returns the service's current lifecycle state.</td></tr>
-		<tr><td><code>Thread.Configure({ Debug, HaltOnCriticalFailure })</code></td><td>Central configuration.</td></tr>
-		<tr><td><code>Thread.CreateSignal()</code> / <code>Thread.CreateUnreliableSignal()</code> / <code>Thread.CreateProperty(v)</code></td><td>Markers for use inside a service's <code>Client</code> table.</td></tr>
+		<tr><td><code>Thread.GetServiceAsync(name)</code></td><td>Promise that resolves with the service once its <code>ThreadStart</code> finishes; rejects if it never starts.</td></tr>
+		<tr><td><code>Thread.ServiceStarted</code></td><td>Signal fired with <code>(name, service)</code> each time a service starts (including reloads).</td></tr>
+		<tr><td><code>Thread.ReloadService(def)</code></td><td>Studio only. Stops a running service and starts <code>def</code> in its place; returns a Promise.</td></tr>
+		<tr><td><code>Thread.Configure({ Debug, HaltOnCriticalFailure, GeneratedValidation })</code></td><td>Central configuration.</td></tr>
+		<tr><td><code>Thread.CreateSignal()</code> / <code>Thread.CreateUnreliableSignal()</code> / <code>Thread.CreateBatchedSignal()</code> / <code>Thread.CreateProperty(v)</code></td><td>Markers for use inside a service's <code>Client</code> table.</td></tr>
+		<tr><td><code>Thread.GeneratedPolicies</code></td><td>The validator descriptors generated from <code>thread.config.json</code>.</td></tr>
 		<tr><td><code>Thread.Version</code></td><td>Current version string.</td></tr>
 		<tr><td><code>Thread.Channel</code></td><td>Direct access to the Channel module.</td></tr>
 		<tr><td><code>Thread.Signal</code> / <code>.Trove</code> / <code>.TableUtil</code> / <code>.Option</code> / <code>.EnumList</code> / <code>.MathUtil</code> / <code>.TimerUtil</code></td><td>Direct access to the Util modules.</td></tr>
@@ -184,7 +198,10 @@
 		<tr><td><code>Channel.DecodeResponse(value)</code> / <code>Channel.IsRemoteError(value)</code></td><td>Decodes service Method responses and identifies structured errors.</td></tr>
 		<tr><td><code>Channel.Destroy(name)</code></td><td>Removes every Remote created for a service.</td></tr>
 		<tr><td><code>Channel.On/FireClient/FireAll/FireServer/SetFunction/InvokeServer/InvokeClient/Event/Function</code></td><td>Low-level, string-keyed API.</td></tr>
-		<tr><td><code>Channel.Configure({...})</code></td><td>Bulk-set <code>Channel.Debug</code>, <code>Channel.DefaultRateLimit</code>, etc.</td></tr>
+		<tr><td><code>Channel.Configure({...})</code></td><td>Bulk-set <code>Channel.Debug</code>, <code>Channel.DefaultRateLimit</code>, <code>Channel.MetricsHook</code>, etc.</td></tr>
+		<tr><td><code>Channel.SetMetricsHook(fn?)</code></td><td>Server. Receives one <code>MetricsEvent</code> per service Method call and inbound Signal; <code>nil</code> removes it.</td></tr>
+		<tr><td><code>Channel.CreateBatchedSignal()</code></td><td>Marker for a Signal whose server-to-client fires are sent once per frame.</td></tr>
+		<tr><td><code>Channel.ValidatorFromDescriptor(d)</code></td><td>Turns a generated descriptor (<code>"Number"</code>, <code>{ "Optional", "String" }</code>) into a validator.</td></tr>
 	</table>
 	</div>
 
@@ -197,7 +214,8 @@
 		<tr><td><code>:SetFor(player, value)</code></td><td>server</td><td>Sets a value visible only to <code>player</code>.</td></tr>
 		<tr><td><code>:GetFor(player)</code></td><td>server</td><td>Reads <code>player</code>'s override, or the default if none.</td></tr>
 		<tr><td><code>:ClearFor(player)</code></td><td>server</td><td>Removes <code>player</code>'s override.</td></tr>
-		<tr><td><code>:Observe(fn)</code></td><td>client</td><td>Calls <code>fn</code> immediately and on every change; returns a <code>{Disconnect}</code> handle.</td></tr>
+		<tr><td><code>:SetFilter(predicate, value)</code></td><td>server</td><td>Sets an override for every current player for whom <code>predicate(player)</code> is true.</td></tr>
+		<tr><td><code>:Observe(fn)</code></td><td>both</td><td>Calls <code>fn</code> immediately and on every change; returns a <code>{Disconnect}</code> handle. On the server <code>fn(value, player)</code> gets <code>nil</code> for <code>:Set</code>.</td></tr>
 		<tr><td><code>:Destroy()</code></td><td>server</td><td>Disconnects the internal PlayerRemoving connection.</td></tr>
 	</table>
 	</div>
@@ -208,7 +226,7 @@
 		<tr><th>Method</th><th>Where</th><th>Description</th></tr>
 		<tr><td><code>:Fire(...)</code></td><td>both</td><td>Server: <code>:Fire(player, ...)</code> to one client. Client: <code>:Fire(...)</code> to the server.</td></tr>
 		<tr><td><code>:FireAll(...)</code></td><td>server</td><td>To every client.</td></tr>
-		<tr><td><code>:FireExcept(player, ...)</code></td><td>server</td><td>To every client except <code>player</code>.</td></tr>
+		<tr><td><code>:FireExcept(player, ...)</code></td><td>server</td><td>To every client except <code>player</code>; outbound middleware runs per recipient.</td></tr>
 		<tr><td><code>:Connect(fn)</code></td><td>both</td><td>Server handler gets <code>(player, ...)</code>; client handler gets <code>(...)</code>.</td></tr>
 		<tr><td><code>:Destroy()</code></td><td>both</td><td>Disconnects/destroys the underlying Remote.</td></tr>
 	</table>
@@ -216,6 +234,8 @@
 	<p>
 		This is a different <code>Signal</code> class from the standalone <code>Util/Signal.luau</code>
 		— same name, but one is Remote-backed (this one) and the other is pure in-process pub/sub.
+		A Signal created with <code>CreateBatchedSignal()</code> has the same methods; its
+		server-to-client fires are queued and sent once per frame.
 		See the <a href="utilities.html#signal">Util Modules page</a> for that one.
 	</p>
 
