@@ -14,6 +14,19 @@
       "default.project.json",
       "README.md",
       "LICENSE"
+    ],
+    "exclude": [
+      "build",
+      "CHANGELOG.md",
+      "dev.project.json",
+      "docs",
+      "generated",
+      "integration.project.json",
+      "rokit.toml",
+      "scripts",
+      "selene.toml",
+      "Tests",
+      "thread.config.json"
     ]
   },
   "services": {}

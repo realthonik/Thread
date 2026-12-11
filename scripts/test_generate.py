@@ -64,6 +64,19 @@ class GeneratorTests(unittest.TestCase):
         self.assertIn('"src",', rendered)
         self.assertIn('"default.project.json",', rendered)
 
+    def test_wally_manifest_excludes_development_files(self) -> None:
+        config = sample_config()
+        config["package"]["exclude"] = ["Tests", "docs"]
+        rendered = generate.render_wally(config)
+        self.assertIn('exclude = [\n    "Tests",\n    "docs",\n]', rendered)
+        self.assertEqual(
+            generate.unlisted_package_entries(config, ["src", "Tests", "docs", "scripts", ".github", "wally.toml"]),
+            ["scripts"],
+        )
+        config["package"]["exclude"].append("src")
+        with self.assertRaisesRegex(ValueError, "both list"):
+            generate.validate(config)
+
     def test_duplicate_member_names_are_rejected(self) -> None:
         config = sample_config()
         config["services"]["InventoryService"]["signals"]["Echo"] = []
