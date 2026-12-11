@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "thread.config.json"
 LUAU_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+DOC_VERSION_PATTERN = re.compile(r'(<span class="version">)v[^<]+(</span>)')
 NAMED_ARGUMENT = re.compile(r"\s*[A-Za-z_][A-Za-z0-9_]*\s*:\s*(.+)", re.DOTALL)
 LUAU_KEYWORDS = frozenset(
     {
@@ -299,6 +300,12 @@ registry = "https://github.com/UpliftGames/wally-index"
 {repository_line}{include_lines}'''
 
 
+def render_doc_version(content: str, version: str) -> str:
+    if not DOC_VERSION_PATTERN.search(content):
+        raise ValueError("documentation page is missing its version badge")
+    return DOC_VERSION_PATTERN.sub(rf'\g<1>v{version}\g<2>', content)
+
+
 def validate(config: dict) -> None:
     package = config.get("package", {})
     required = ("name", "version", "description", "license", "realm", "authors")
@@ -390,6 +397,13 @@ def generated_outputs(config: dict) -> dict[Path, str]:
         ROOT / "generated" / "ServiceManifest.json": render_manifest(config),
         ROOT / "wally.toml": render_wally(config),
     }
+    version = config["package"]["version"]
+    for path in (ROOT / "docs").glob("*.html"):
+        current = path.read_text(encoding="utf-8")
+        try:
+            outputs[path] = render_doc_version(current, version)
+        except ValueError as error:
+            raise ValueError(f"{path.relative_to(ROOT)}: {error}") from error
     return outputs
 
 

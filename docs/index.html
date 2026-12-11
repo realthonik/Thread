@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thread | Roblox service framework</title>
+<meta name="description" content="Thread organizes Roblox server services and exposes typed client APIs without manually wiring remotes.">
+<meta name="theme-color" content="#f5f6fa">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=JetBrains+Mono:wght@400;500;600&family=Public+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%233346f0'/%3E%3Cpath d='M14 40c10-22 26 6 36-16' fill='none' stroke='%23fff' stroke-width='6' stroke-linecap='round'/%3E%3Ccircle cx='50' cy='24' r='5' fill='%23ffb4b6'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/style.css?v=3">
+</head>
+<body class="home">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+	<a class="logo" href="index.html" aria-label="Thread home"><svg class="logo-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9"/><path d="M7 20c5-11 13 3 18-8"/><circle cx="25" cy="12" r="2.6"/></svg><span>Thread</span></a>
+	<span class="version">v1.2.2</span>
+	<nav class="masthead-links" aria-label="Primary">
+		<a href="installation.html">Guide</a>
+		<a href="reference.html">API</a>
+		<a href="https://github.com/realthonik/Thread" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+	</nav>
+	<button class="menu-toggle" type="button" aria-controls="docs-nav" aria-expanded="false">
+		<span class="menu-icon" aria-hidden="true"><i></i><i></i></span>Menu
+	</button>
+</header>
+
+<div class="frame home-frame">
+<aside class="docs-nav" id="docs-nav">
+	<nav aria-label="Documentation">
+		<p class="nav-title">Get started</p>
+		<ul>
+			<li><a href="index.html" class="active" aria-current="page">Overview</a></li>
+			<li><a href="installation.html">Installation &amp; Project Structure</a></li>
+		</ul>
+		<p class="nav-title">Core concepts</p>
+		<ul>
+			<li><a href="services.html">Services &amp; Lifecycle</a></li>
+			<li><a href="client-table.html">Client Table &amp; Networking</a></li>
+			<li><a href="dependencies-middleware.html">Dependencies, Middleware &amp; Failure</a></li>
+		</ul>
+		<p class="nav-title">Reference</p>
+		<ul>
+			<li><a href="configuration.html">Configuration &amp; Low-Level API</a></li>
+			<li><a href="promise.html">Promise</a></li>
+			<li><a href="utilities.html">Util Modules</a></li>
+			<li><a href="reference.html">Cheat Sheet, Types &amp; API Tables</a></li>
+		</ul>
+	</nav>
+	<a class="docs-nav-repo" href="https://github.com/realthonik/Thread" target="_blank" rel="noopener">Source on GitHub ↗</a>
+</aside>
+
+<main id="main" class="home-main">
+	<section class="hero" aria-labelledby="page-title">
+		<svg class="hero-thread" viewBox="0 0 1200 600" preserveAspectRatio="none" aria-hidden="true">
+			<path d="M-20 520 C 220 420, 330 600, 560 470 S 900 180, 1220 90"/>
+		</svg>
+		<div class="wrap hero-grid">
+			<div>
+				<p class="eyebrow">Lightweight service framework</p>
+				<h1 id="page-title">Build the service.<br><em>Skip the wiring.</em></h1>
+				<p class="lede">Thread organizes server services and exposes typed client APIs without manually wiring RemoteEvents and RemoteFunctions.</p>
+				<div class="hero-actions">
+					<a class="button button-primary" href="installation.html">Install Thread <span aria-hidden="true">→</span></a>
+					<a class="button button-plain" href="https://github.com/realthonik/Thread" target="_blank" rel="noopener">View source ↗</a>
+				</div>
+			</div>
+			<dl class="facts" aria-label="Project details">
+				<div><dt>Target</dt><dd>Roblox</dd></div>
+				<div><dt>Language</dt><dd>Strict Luau</dd></div>
+				<div><dt>Release</dt><dd><span class="version">v1.2.2</span></dd></div>
+				<div><dt>Runtime deps</dt><dd>None</dd></div>
+			</dl>
+		</div>
+	</section>
+
+	<section class="band" aria-labelledby="quickstart-title">
+		<div class="wrap">
+			<div class="band-head">
+				<p class="eyebrow">01 — First run</p>
+				<div>
+					<h2 id="quickstart-title">Quick start</h2>
+					<p>Register the folder containing your services, then start Thread.</p>
+				</div>
+			</div>
+
+			<div class="code-stack">
+				<figure class="code-card">
+					<header><span>ServerScriptService/Server.server.lua</span><button type="button" class="copy-button" data-copy="server-code">Copy</button></header>
+					<pre><code id="server-code"><span class="kw">local</span> Thread = <span class="fn">require</span>(game:<span class="fn">GetService</span>(<span class="str">"ReplicatedStorage"</span>).Packages.Thread)
+
+Thread.<span class="fn">Register</span>(game:<span class="fn">GetService</span>(<span class="str">"ServerScriptService"</span>).Services)
+Thread.<span class="fn">Start</span>():<span class="fn">catch</span>(warn)</code></pre>
+				</figure>
+
+				<figure class="code-card">
+					<header><span>Services/MoneyService.luau</span><button type="button" class="copy-button" data-copy="service-code">Copy</button></header>
+					<pre><code id="service-code"><span class="kw">local</span> Thread = <span class="fn">require</span>(game:<span class="fn">GetService</span>(<span class="str">"ReplicatedStorage"</span>).Packages.Thread)
+
+<span class="kw">local</span> MoneyService = Thread.<span class="fn">CreateService</span>({
+    Name = <span class="str">"MoneyService"</span>,
+    Client = {
+        GetMoney = <span class="kw">function</span>(self, player)
+            <span class="kw">return</span> self.Server:<span class="fn">GetMoney</span>(player)
+        <span class="kw">end</span>,
+        MoneyChanged = Thread.<span class="fn">CreateSignal</span>(),
+        Jackpot = Thread.<span class="fn">CreateProperty</span>(<span class="num">0</span>),
+    },
+})
+
+<span class="kw">local</span> balances = {}
+
+<span class="kw">function</span> MoneyService:<span class="fn">GetMoney</span>(player)
+    <span class="kw">return</span> balances[player] <span class="kw">or</span> <span class="num">0</span>
+<span class="kw">end</span>
+
+<span class="kw">return</span> MoneyService</code></pre>
+				</figure>
+			</div>
+
+			<aside class="note">
+				<span class="note-mark" aria-hidden="true">i</span>
+				<p>On the client, <code>Channel.BuildClient("MoneyService")</code> returns a proxy with <code>:GetMoney()</code>, a connectable <code>MoneyChanged</code> signal, and an observable <code>Jackpot</code> property.</p>
+			</aside>
+		</div>
+	</section>
+
+	<section class="band" aria-labelledby="handles-title">
+		<div class="wrap">
+			<div class="band-head">
+				<p class="eyebrow">02 — Built in</p>
+				<h2 id="handles-title">What Thread handles</h2>
+			</div>
+			<div class="features band-body">
+				<article class="feature"><span class="feature-num">01</span><h3>Service lifecycle</h3><p>Initializes dependencies first and stops services in reverse order.</p></article>
+				<article class="feature"><span class="feature-num">02</span><h3>Client APIs</h3><p>Builds remotes from each service's <code>Client</code> table.</p></article>
+				<article class="feature"><span class="feature-num">03</span><h3>Network controls</h3><p>Supports validation, middleware, rate limits, and invoke timeouts.</p></article>
+				<article class="feature"><span class="feature-num">04</span><h3>Failure handling</h3><p>Skips unhealthy dependents and rejects startup when a critical service fails.</p></article>
+			</div>
+		</div>
+	</section>
+
+	<section class="band" aria-labelledby="docs-title">
+		<div class="wrap">
+			<div class="band-head">
+				<p class="eyebrow">03 — Go deeper</p>
+				<h2 id="docs-title">Documentation</h2>
+			</div>
+			<div class="doc-grid band-body">
+				<a href="installation.html"><span class="doc-number">01</span><div><h3>Installation &amp; project structure</h3><p>Install the release asset, map the source with Rojo, or use Wally.</p></div><span class="arrow" aria-hidden="true">→</span></a>
+				<a href="services.html"><span class="doc-number">02</span><div><h3>Services &amp; lifecycle</h3><p>Register services and control startup, shutdown, and dependencies.</p></div><span class="arrow" aria-hidden="true">→</span></a>
+				<a href="client-table.html"><span class="doc-number">03</span><div><h3>Client table &amp; networking</h3><p>Expose methods, signals, and properties to clients.</p></div><span class="arrow" aria-hidden="true">→</span></a>
+				<a href="dependencies-middleware.html"><span class="doc-number">04</span><div><h3>Dependencies, middleware &amp; failure</h3><p>Order services, validate requests, and handle failures.</p></div><span class="arrow" aria-hidden="true">→</span></a>
+				<a href="configuration.html"><span class="doc-number">05</span><div><h3>Configuration &amp; low-level API</h3><p>Configure Thread and use the lower-level networking primitives.</p></div><span class="arrow" aria-hidden="true">→</span></a>
+				<a href="promise.html"><span class="doc-number">06</span><div><h3>Promise</h3><p>Use the built-in async primitives for retries, timeouts, and cancellation.</p></div><span class="arrow" aria-hidden="true">→</span></a>
+				<a href="utilities.html"><span class="doc-number">07</span><div><h3>Utility modules</h3><p>Signals, cleanup, tables, options, enums, math, and timers.</p></div><span class="arrow" aria-hidden="true">→</span></a>
+				<a href="reference.html"><span class="doc-number">08</span><div><h3>API reference</h3><p>Look up types, methods, and configuration options.</p></div><span class="arrow" aria-hidden="true">→</span></a>
+			</div>
+		</div>
+	</section>
+
+	<footer class="wrap site-footer">
+		<p>Thread <span class="version">v1.2.2</span></p>
+		<a href="installation.html">Next: Installation &amp; project structure <span aria-hidden="true">→</span></a>
+	</footer>
+</main>
+</div>
+<div class="scrim" hidden></div>
+<script src="assets/main.js?v=3"></script>
+</body>
+</html>

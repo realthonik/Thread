@@ -2,7 +2,7 @@
 
 Thread is a dependency-aware service framework and networking layer for Roblox. It provides structured services, typed client contracts, predictable startup and shutdown, middleware, validation, rate limiting, Promises, and small utility modules without runtime dependencies.
 
-[Releases](https://github.com/realthonik/Thread/releases) · [Changelog](CHANGELOG.md)
+[Documentation](https://realthonik.github.io/Thread/) · [Installation](https://realthonik.github.io/Thread/installation.html) · [API reference](https://realthonik.github.io/Thread/reference.html) · [Releases](https://github.com/realthonik/Thread/releases) · [Changelog](CHANGELOG.md)
 
 ## Why Thread
 
@@ -124,6 +124,8 @@ Thread performs startup in this order:
 
 `Thread.Stop()` awaits `ThreadStop` in reverse dependency order, and only for services whose `ThreadInit` succeeded. Failed services and their dependents are skipped and keep the `"Failed"` status. A failed critical service rejects startup.
 
+See the [graphical execution model](https://realthonik.github.io/Thread/services.html#the-lifecycle) for the complete flow.
+
 Set `InitTimeout`, `StartTimeout` or `StopTimeout` (seconds) on a service to fail a hook that takes too long. A Promise returned by the hook is cancelled when it times out; a hook that yields directly keeps running in the background.
 
 ```lua
@@ -166,6 +168,7 @@ A low-level `Channel.On` or `Channel.SetFunction` name can't match a service nam
 ```text
 src/                     Runtime package
 Tests/                   Unit, Lune and Studio integration tests
+docs/                    Documentation website
 generated/               Standalone generated contracts for tooling
 scripts/generate.py      Metadata and type generator
 thread.config.json       Package and generation source of truth
@@ -214,6 +217,18 @@ The optional Studio integration job uses:
 ```powershell
 ./scripts/run_studio_tests.ps1
 ```
+
+## Documentation
+
+The website contains the detailed guides that previously lived in this README:
+
+- [Services and lifecycle](https://realthonik.github.io/Thread/services.html)
+- [Client tables and networking](https://realthonik.github.io/Thread/client-table.html)
+- [Dependencies, middleware, and failure](https://realthonik.github.io/Thread/dependencies-middleware.html)
+- [Configuration and low-level Channel API](https://realthonik.github.io/Thread/configuration.html)
+- [Promise](https://realthonik.github.io/Thread/promise.html)
+- [Utility modules](https://realthonik.github.io/Thread/utilities.html)
+- [Cheat sheet and API tables](https://realthonik.github.io/Thread/reference.html)
 
 ## License
 

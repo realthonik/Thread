@@ -34,10 +34,6 @@
 - The unit spec loads modules from `Packages.Thread` (it referenced `Packages.Promise` and similar paths that do not exist).
 - Added `.gitattributes` so Luau files stay LF and `stylua --check` passes on Windows checkouts.
 
-### Removed
-
-- The documentation website (`docs/`) and its version-badge generation.
-
 ## v1.2.2
 
 ### Added

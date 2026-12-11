@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Services & Lifecycle — Thread</title>
+<meta name="description" content="Core Thread concept: Services, ThreadInit/ThreadStart, and Register/Start bootstrapping.">
+<meta name="theme-color" content="#f5f6fa">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500;600&family=Public+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%233346f0'/%3E%3Cpath d='M14 40c10-22 26 6 36-16' fill='none' stroke='%23fff' stroke-width='6' stroke-linecap='round'/%3E%3Ccircle cx='50' cy='24' r='5' fill='%23ffb4b6'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/style.css?v=3">
+</head>
+<body class="doc-page">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+	<a class="logo" href="index.html" aria-label="Thread home"><svg class="logo-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9"/><path d="M7 20c5-11 13 3 18-8"/><circle cx="25" cy="12" r="2.6"/></svg><span>Thread</span></a>
+	<span class="version">v1.2.2</span>
+	<nav class="masthead-links" aria-label="Primary">
+		<a href="installation.html">Guide</a>
+		<a href="reference.html">API</a>
+		<a href="https://github.com/realthonik/Thread" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+	</nav>
+	<button class="menu-toggle" type="button" aria-controls="docs-nav" aria-expanded="false">
+		<span class="menu-icon" aria-hidden="true"><i></i><i></i></span>Menu
+	</button>
+</header>
+<div class="frame">
+<aside class="docs-nav" id="docs-nav">
+	<nav aria-label="Documentation">
+		<p class="nav-title">Get started</p>
+		<ul>
+			<li><a href="index.html">Overview</a></li>
+			<li><a href="installation.html">Installation &amp; Project Structure</a></li>
+		</ul>
+		<p class="nav-title">Core concepts</p>
+		<ul>
+			<li><a href="services.html" class="active" aria-current="page">Services &amp; Lifecycle</a></li>
+			<li><a href="client-table.html">Client Table &amp; Networking</a></li>
+			<li><a href="dependencies-middleware.html">Dependencies, Middleware &amp; Failure</a></li>
+		</ul>
+		<p class="nav-title">Reference</p>
+		<ul>
+			<li><a href="configuration.html">Configuration &amp; Low-Level API</a></li>
+			<li><a href="promise.html">Promise</a></li>
+			<li><a href="utilities.html">Util Modules</a></li>
+			<li><a href="reference.html">Cheat Sheet, Types &amp; API Tables</a></li>
+		</ul>
+	</nav>
+	<a class="docs-nav-repo" href="https://github.com/realthonik/Thread" target="_blank" rel="noopener">Source on GitHub ↗</a>
+</aside>
+<main id="main" class="article">
+
+	<div class="eyebrow">Core Concepts</div>
+	<h1>Services &amp; Lifecycle</h1>
+	<p class="lede">
+		A Service is a plain Lua table describing one feature of your game. This page covers
+		defining one, its asynchronous lifecycle, and how <code>Thread.Register</code>/<code>Thread.Start</code>
+		bring everything up.
+	</p>
+
+	<h2>Defining a Service</h2>
+	<pre><code><span class="tok-comment">-- ServerScriptService/Services/MoneyService.luau</span>
+<span class="tok-keyword">local</span> Thread = <span class="tok-func">require</span>(<span class="tok-func">game</span>:GetService(<span class="tok-string">"ReplicatedStorage"</span>).Packages.Thread)
+
+<span class="tok-keyword">local</span> MoneyService = Thread.CreateService({
+    Name = <span class="tok-string">"MoneyService"</span>, <span class="tok-comment">-- required, must be unique</span>
+})
+
+<span class="tok-keyword">local</span> balances = {}
+
+<span class="tok-keyword">function</span> MoneyService:GetMoney(player)
+    <span class="tok-keyword">return</span> balances[player] <span class="tok-keyword">or</span> <span class="tok-string">0</span>
+<span class="tok-keyword">end</span>
+
+<span class="tok-keyword">function</span> MoneyService:GiveMoney(player, amount)
+    balances[player] = self:GetMoney(player) + amount
+<span class="tok-keyword">end</span>
+
+<span class="tok-keyword">return</span> MoneyService</code></pre>
+
+	<h2 id="the-lifecycle">The Lifecycle</h2>
+	<p>A service can define three lifecycle methods. Each may return a Promise, which Thread awaits before continuing:</p>
+
+	<figure class="execution-model">
+		<img src="assets/execution-model.svg?v=3" alt="Thread execution model from service registration through dependency ordering, remote binding, initialization, startup, client readiness, and reverse-order shutdown.">
+		<figcaption>
+			Thread completes each startup phase in dependency order. Clients can wait for a published service manifest while
+			<code>Thread.OnStart()</code> independently observes local startup.
+		</figcaption>
+	</figure>
+
+	<ul>
+		<li>
+			<strong><code>ThreadInit(self)</code></strong> — runs first, for every service, in
+			dependency order (see <a href="dependencies-middleware.html">Dependencies</a>).
+			Use this to set up internal state and grab references to other services via
+			<code>Thread.GetService(...)</code>. Client remotes are already bound at this point,
+			so it's safe to <code>:Connect()</code> your own signals here.
+		</li>
+		<li>
+			<strong><code>ThreadStart(self)</code></strong> — runs after the initialization
+			phase for services whose initialization and dependencies succeeded. Use this
+			for logic that depends on other healthy services being fully initialized.
+		</li>
+		<li><strong><code>ThreadStop(self)</code></strong> runs during <code>Thread.Stop()</code> in reverse dependency order.</li>
+	</ul>
+	<p>
+		This two-phase split exists specifically to avoid startup-order bugs: by the time any
+		<code>ThreadStart</code> runs, every healthy service has completed
+		<code>ThreadInit</code>. Failed services and their dependents are skipped.
+	</p>
+
+	<div class="callout">
+		<div class="callout-title">Works identically on the client</div>
+		The exact same <code>Thread.CreateService({...})</code> call works on the client —
+		informally called a "controller" there, but it's the identical API. See the
+		<a href="reference.html">Server vs. Client Cheat Sheet</a> for the one field that differs.
+	</div>
+
+	<h2>Bootstrapping: Register + Start</h2>
+	<p>Two calls, once per side (server and client each need their own):</p>
+
+	<pre><code><span class="tok-comment">-- ServerScriptService/Server.server.lua</span>
+<span class="tok-keyword">local</span> Thread = <span class="tok-func">require</span>(<span class="tok-func">game</span>:GetService(<span class="tok-string">"ReplicatedStorage"</span>).Packages.Thread)
+
+Thread.Register(<span class="tok-func">game</span>:GetService(<span class="tok-string">"ServerScriptService"</span>).Services)
+Thread.Start():catch(<span class="tok-func">warn</span>)</code></pre>
+
+	<pre><code><span class="tok-comment">-- StarterPlayerScripts/Client.client.lua</span>
+<span class="tok-keyword">local</span> Thread = <span class="tok-func">require</span>(<span class="tok-func">game</span>:GetService(<span class="tok-string">"ReplicatedStorage"</span>).Packages.Thread)
+
+Thread.Register(script.Parent.Controllers)
+Thread.Start():catch(<span class="tok-func">warn</span>)</code></pre>
+
+	<h3>What <code>Thread.Register(folder, recursive?)</code> actually does</h3>
+	<p>
+		It walks every <code>ModuleScript</code> directly inside <code>folder</code> (pass
+		<code>recursive = true</code> to walk nested subfolders too) and calls
+		<code>require()</code> on each one. Since your service files call
+		<code>Thread.CreateService({...})</code> at the top level, simply <em>requiring</em>
+		the module is what registers it — <code>Thread.Register</code> never has to know your
+		service names in advance. It returns a report array so you can inspect what loaded:
+	</p>
+
+	<pre><code><span class="tok-keyword">local</span> results = Thread.Register(folder)
+<span class="tok-keyword">for</span> _, r <span class="tok-keyword">in</span> ipairs(results) <span class="tok-keyword">do</span>
+    <span class="tok-keyword">if</span> <span class="tok-keyword">not</span> r.Success <span class="tok-keyword">then</span>
+        <span class="tok-func">warn</span>(<span class="tok-string">"Failed to load"</span>, r.Module.Name, <span class="tok-string">":"</span>, r.Error)
+    <span class="tok-keyword">end</span>
+<span class="tok-keyword">end</span></code></pre>
+
+	<h3>What <code>Thread.Start()</code> actually does, step by step</h3>
+	<ol>
+		<li>Collects every registered service and computes a dependency order (topological sort).</li>
+		<li>For every service with a <code>Client</code> table, calls <code>Channel.WrapService(...)</code> to bind it to real Remote instances (server-only).</li>
+		<li>Calls <code>ThreadInit</code> on every service, in dependency order.</li>
+		<li>Calls <code>ThreadStart</code> on every healthy service, in dependency order, after the initialization phase finishes.</li>
+		<li>Publishes the exact client manifest and resolves the Promise returned by <code>Thread.OnStart()</code>.</li>
+	</ol>
+	<p>
+		If a service marked <code>Critical = true</code> fails at step 3 or 4, steps after it
+		are skipped and the start <code>Promise</code> <strong>rejects</strong> instead of
+		resolving — see <a href="dependencies-middleware.html">Critical Services</a>.
+	</p>
+
+	<p>
+		<code>Thread.OnStart()</code> returns an independent observer <code>Promise</code>
+		for the same result and can be called from anywhere, any number of times.
+		Cancelling one observer does not cancel startup or other observers:
+	</p>
+
+	<pre><code>Thread.OnStart():andThen(<span class="tok-keyword">function</span>()
+    <span class="tok-keyword">local</span> MoneyService = Thread.GetService(<span class="tok-string">"MoneyService"</span>) <span class="tok-comment">-- safe now, everything is started</span>
+<span class="tok-keyword">end</span>):catch(<span class="tok-func">warn</span>)</code></pre>
+
+	<pre><code><span class="tok-comment">-- Dependents stop before their dependencies.</span>
+Thread.Stop():await()</code></pre>
+
+	<div class="callout warn">
+		<div class="callout-title">The most important thing to internalize</div>
+		The server and the client each run their own separate copy of <code>Thread</code>.
+		The server's <code>Thread._Register</code>, <code>Thread.OnStart()</code>, etc. are
+		entirely independent Lua state from the client's — they don't communicate with each
+		other automatically. That's what <code>Channel</code> is for.
+	</div>
+
+	<div class="page-nav">
+		<a href="installation.html">
+			<span class="dir">Previous</span>
+			← Installation &amp; Project Structure
+		</a>
+		<a class="next" href="client-table.html">
+			<span class="dir">Next</span>
+			Client Table &amp; Networking →
+		</a>
+	</div>
+
+</main>
+<aside class="toc" aria-label="On this page" hidden>
+	<p class="nav-title">On this page</p>
+	<ol></ol>
+</aside>
+</div>
+<div class="scrim" hidden></div>
+<script src="assets/main.js?v=3"></script>
+</body>
+</html>

@@ -76,6 +76,12 @@ class GeneratorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown options"):
             generate.validate(config)
 
+    def test_documentation_version_badges_use_package_version(self) -> None:
+        rendered = generate.render_doc_version('<span class="version">v0.0.1</span>', "1.2.3")
+        self.assertEqual(rendered, '<span class="version">v1.2.3</span>')
+        with self.assertRaisesRegex(ValueError, "missing its version badge"):
+            generate.render_doc_version("<html></html>", "1.2.3")
+
     def test_unnamed_table_types_keep_their_fields(self) -> None:
         self.assertEqual(generate.argument_type("{ x: number }"), "{ x: number }")
         self.assertEqual(generate.argument_type("position: { x: number }"), "{ x: number }")
